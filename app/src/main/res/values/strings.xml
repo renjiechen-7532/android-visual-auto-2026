@@ -1,6 +1,5 @@
-
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">视觉自动化</string>
-    <string name="accessibility_description">视觉自动化手势服务，用于执行用户授权的屏幕点击和滑动操作。</string>
+    <string name="accessibility_description">视觉自动化无障碍服务，用于执行用户授权的屏幕点击和滑动操作。</string>
 </resources>
