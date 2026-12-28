@@ -2,6 +2,11 @@ package com.example.visualautomation
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.NotificationManager
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.view.accessibility.AccessibilityManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
@@ -40,13 +45,21 @@ class MainActivity : Activity() {
     private var startY = 0f
     private var shown: android.graphics.Bitmap? = null
     private var showingPreview = false
+    private var permissionDialog: AlertDialog? = null
+    private var returnFromSettings = -1
+    private var pendingNotification = false
+    private var firstGuide = false
+    private var projectionFromGuide = false
+    private var activityResumed = false
     private val refresh = object : Runnable {
         override fun run() {
             val s = CaptureService.instance
             val touch = TouchAccessibilityService.instance != null
             status.text = CaptureService.lastStatus
-            info.text = "无障碍：" + (if (touch) "已连接（仅手势）" else "未连接") +
+            info.text = "无障碍：" + (if (touch) "已连接（仅手势）" else if (touchEnabledInSettings()) "已开启，连接中" else "未开启") +
                 "  |  已接收帧：" + (s?.frameCount ?: 0) +
+                "\n通知：" + (if (notificationsEnabled()) "已允许" else "未允许") +
+                "  |  截图：" + (if (s?.ready == true) "已授权" else "未授权") +
                 "\n运行状态：" + (if (s == null) "未运行" else if (s.paused) "暂停" else if (s.ready) "运行中" else "启动中")
             if (showingPreview) {
                 val current = CaptureService.latestPreview
@@ -85,28 +98,18 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.2.0 · 第一阶段手机测试版")
+        body("0.2.1 · 权限引导测试版")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
-        button("开启通知权限") {
-            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7002)
-            else toast("通知权限已允许或无需申请")
+        button("一键检查并申请权限") { showPermissionGuide(0) }
+        button("开启通知权限") { openNotificationPermission(false) }
+        button("授权全屏截图并启动") { requestProjection(false) }
+        button("打开无障碍设置") { openAccessibilityGuide(false) }
+        button("打开本应用系统详情") {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + packageName)))
         }
-        button("授权全屏截图并启动") {
-            if (CaptureService.instance != null) { toast("截图服务已存在，请先停止"); return@button }
-            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            val request = if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-                else manager.createScreenCaptureIntent()
-            startActivityForResult(request, 7001)
-        }
-        button("打开无障碍设置") { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        button("屏幕常亮设置") {
-            toast("跨应用测试时请接通充电器，在开发者选项中开启充电时保持唤醒")
-            try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
-            catch (_: Exception) { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
-        }
+        button("屏幕常亮设置") { openAwakeSettings(false) }
         body("本界面自动保持常亮。切换其他应用时请启用系统充电时保持唤醒；如果熄屏或锁定则会暂停报警。")
         title("截图与文字识别")
         button("5 秒后截图并 OCR") {
@@ -182,7 +185,163 @@ class MainActivity : Activity() {
         button("执行一次模拟滑动") { testGesture(true) }
         body("当前版本没有多应用自动任务、图标模板匹配或账号操作功能。截图与识别结果保存在本机应用内；请只在获准的测试界面使用。")
         setContentView(scroll)
+        firstGuide = !getPreferences(MODE_PRIVATE).getBoolean("permission_guide_021", false)
     }
+    private fun notificationsEnabled(): Boolean =
+        getSystemService(NotificationManager::class.java).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+
+    // Only inspect this application's own service status, never other apps' controls or content.
+    private fun touchEnabledInSettings(): Boolean {
+        if (TouchAccessibilityService.instance != null) return true
+        val own = ComponentName(this, TouchAccessibilityService::class.java)
+        return try {
+            val manager = getSystemService(AccessibilityManager::class.java)
+            manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { info ->
+                val si = info.resolveInfo.serviceInfo
+                ComponentName(si.packageName, si.name) == own
+            }
+        } catch (_: Exception) { false }
+    }
+
+    private fun showPermissionGuide(step: Int) {
+        if (isFinishing || isDestroyed || !activityResumed) return
+        permissionDialog?.dismiss()
+        when (step) {
+            0 -> {
+                if (notificationsEnabled()) { showPermissionGuide(1); return }
+                showStep("权限设置 1/4 · 通知",
+                    "通知用于显示截图运行状态和 OCR 异常报警。你可在系统弹窗中允许或拒绝。拒绝后可能收不到系统报警通知。",
+                    "申请通知", { openNotificationPermission(true) },
+                    "暂不允许", { showPermissionGuide(1) })
+            }
+            1 -> {
+                if (touchEnabledInSettings()) { showPermissionGuide(2); return }
+                showStep("权限设置 2/4 · 无障碍手势",
+                    "请在系统无障碍设置中进入已安装的服务（或已下载的应用），找到「视觉自动化手势服务」（也可能显示为「视觉自动化」），开启并确认后返回本应用。此服务只用于用户触发的手势测试，不读取其他应用控件。",
+                    "打开无障碍设置", { openAccessibilitySettings(true) },
+                    "稍后开启", { showPermissionGuide(2) })
+            }
+            2 -> {
+                showStep("权限设置 3/4 · 屏幕常亮",
+                    "本应用可见时自动保持常亮。跨应用测试建议接通电源并在开发者选项中开启「充电时保持唤醒」；系统不一定允许程序直接修改该设置。熄屏会暂停报警。",
+                    "打开常亮设置", { openAwakeSettings(true) },
+                    "稍后设置", { showPermissionGuide(3) })
+            }
+            3 -> {
+                if (CaptureService.instance?.ready == true) { finishPermissionGuide(); return }
+                showStep("权限设置 4/4 · 屏幕截图",
+                    "允许后，本次会话会获取屏幕画面供截图与本地 OCR 测试。请勿在显示密码或支付等敏感信息时采集。系统会询问是否共享屏幕，选择允许后开始；可随时停止。",
+                    "申请截图授权", { requestProjection(true) },
+                    "暂不采集", { finishPermissionGuide() })
+            }
+            else -> finishPermissionGuide()
+        }
+    }
+
+    private fun showStep(title: String, message: String, primary: String, onPrimary: () -> Unit,
+                          secondary: String, onSecondary: () -> Unit) {
+        permissionDialog = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton(primary) { _, _ -> onPrimary() }
+            .setNegativeButton(secondary) { _, _ -> onSecondary() }
+            .setNeutralButton("关闭引导") { _, _ -> }
+            .create()
+        permissionDialog?.show()
+    }
+
+    private fun finishPermissionGuide() {
+        val note = if (notificationsEnabled()) "通知已允许" else "通知未允许"
+        val gesture = if (touchEnabledInSettings()) "无障碍已开启" else "无障碍未开启"
+        val capture = if (CaptureService.instance?.ready == true) "截图已授权" else "截图尚未授权"
+        toast("权限检查完成：" + note + "；" + gesture + "；" + capture)
+    }
+
+    private fun openNotificationPermission(fromGuide: Boolean) {
+        if (notificationsEnabled()) {
+            if (fromGuide) showPermissionGuide(1) else toast("通知权限已允许")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            (!getPreferences(MODE_PRIVATE).getBoolean("notification_requested", false) ||
+                shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            pendingNotification = fromGuide
+            getPreferences(MODE_PRIVATE).edit().putBoolean("notification_requested", true).apply()
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7002)
+        } else {
+            returnFromSettings = if (fromGuide) 0 else -1
+            try {
+                startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+            } catch (_: Exception) {
+                returnFromSettings = -1
+                toast("请在系统设置的应用详情中开启通知")
+                if (fromGuide) handler.post { showPermissionGuide(1) }
+            }
+        }
+    }
+
+    private fun openAccessibilityGuide(fromGuide: Boolean) {
+        if (fromGuide) { openAccessibilitySettings(true); return }
+        AlertDialog.Builder(this)
+            .setTitle("开启视觉自动化手势服务")
+            .setMessage("进入无障碍的已安装服务或已下载应用，找到「视觉自动化手势服务」（部分手机显示「视觉自动化」）。系统要求由你手动开启和确认。")
+            .setPositiveButton("打开设置") { _, _ -> openAccessibilitySettings(false) }
+            .setNegativeButton("取消", null).show()
+    }
+
+    private fun openAccessibilitySettings(fromGuide: Boolean) {
+        returnFromSettings = if (fromGuide) 1 else -1
+        try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        catch (_: Exception) {
+            returnFromSettings = -1
+            toast("请手动进入系统设置 → 无障碍 → 已安装服务")
+            if (fromGuide) handler.post { showPermissionGuide(2) }
+        }
+    }
+
+    private fun openAwakeSettings(fromGuide: Boolean) {
+        returnFromSettings = if (fromGuide) 2 else -1
+        toast("请在开发者选项中开启充电时保持唤醒")
+        try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+        catch (_: Exception) {
+            try { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
+            catch (_: Exception) {
+                returnFromSettings = -1
+                if (fromGuide) handler.post { showPermissionGuide(3) }
+            }
+        }
+    }
+
+    private fun requestProjection(fromGuide: Boolean) {
+        if (CaptureService.instance != null) {
+            toast("截图服务已存在，可在主界面停止后重新授权")
+            if (fromGuide) finishPermissionGuide()
+            return
+        }
+        projectionFromGuide = fromGuide
+        val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        try {
+            val request = if (Build.VERSION.SDK_INT >= 34) manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                else manager.createScreenCaptureIntent()
+            startActivityForResult(request, 7001)
+        } catch (e: Exception) {
+            projectionFromGuide = false
+            toast("无法打开屏幕授权：" + e.message)
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != 7002) return
+        if (!notificationsEnabled()) toast("通知未开启；可以稍后在权限引导中重新设置")
+        if (pendingNotification) {
+            pendingNotification = false
+            handler.postDelayed({ showPermissionGuide(1) }, 450)
+        }
+    }
+
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun toast(message: String) { Toast.makeText(this, message, Toast.LENGTH_LONG).show() }
     private fun service(): CaptureService? {
@@ -218,15 +377,37 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != 7001) return
+        val fromGuide = projectionFromGuide
+        projectionFromGuide = false
         if (resultCode == RESULT_OK && data != null) {
             val request = Intent(this, CaptureService::class.java).apply {
                 putExtra(CaptureService.EXTRA_RESULT_CODE, resultCode)
                 putExtra(CaptureService.EXTRA_RESULT_DATA, data)
             }
             try { startForegroundService(request) } catch (e: Exception) { toast("采集服务启动失败：" + e.message) }
-        } else toast("未获得截图授权")
+        } else toast("未获得截图授权，可以稍后主动重新申请")
+        if (fromGuide && resultCode == RESULT_OK) toast("已确认截图授权；请查看主界面的运行状态")
     }
-    override fun onResume() { super.onResume(); handler.removeCallbacks(refresh); handler.post(refresh) }
-    override fun onPause() { handler.removeCallbacks(refresh); super.onPause() }
-    override fun onDestroy() { handler.removeCallbacksAndMessages(null); super.onDestroy() }
+    override fun onResume() {
+        super.onResume()
+        activityResumed = true
+        handler.removeCallbacks(refresh); handler.post(refresh)
+        if (firstGuide) {
+            firstGuide = false
+            getPreferences(MODE_PRIVATE).edit().putBoolean("permission_guide_021", true).apply()
+            handler.postDelayed({ showPermissionGuide(0) }, 600)
+        } else if (returnFromSettings >= 0) {
+            val completedStep = returnFromSettings
+            returnFromSettings = -1
+            handler.postDelayed({
+                when (completedStep) {
+                    0 -> { if (!notificationsEnabled()) toast("通知尚未允许"); showPermissionGuide(1) }
+                    1 -> { if (!touchEnabledInSettings()) toast("无障碍服务尚未启用，可稍后重新开启"); showPermissionGuide(2) }
+                    2 -> showPermissionGuide(3)
+                }
+            }, 600)
+        }
+    }
+    override fun onPause() { activityResumed = false; handler.removeCallbacks(refresh); super.onPause() }
+    override fun onDestroy() { permissionDialog?.dismiss(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 }
