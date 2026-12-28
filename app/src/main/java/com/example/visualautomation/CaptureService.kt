@@ -1,243 +1,360 @@
-
 package com.example.visualautomation
 
+import android.app.Activity
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioManager
 import android.media.ImageReader
+import android.media.ToneGenerator
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
-import java.util.concurrent.atomic.AtomicBoolean
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.DisplayMetrics
+import android.view.WindowManager
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import java.io.File
+import java.nio.ByteBuffer
 
 class CaptureService : Service() {
-
     companion object {
         const val EXTRA_RESULT_CODE = "projection_result_code"
         const val EXTRA_RESULT_DATA = "projection_result_data"
-
         const val ACTION_PAUSE = "com.example.visualautomation.PAUSE"
         const val ACTION_RESUME = "com.example.visualautomation.RESUME"
-
-        private const val CHANNEL_ID = "visual_automation"
-        private const val NOTIFICATION_ID = 100
+        const val ACTION_STOP = "com.example.visualautomation.STOP"
+        @Volatile var instance: CaptureService? = null
+            private set
+        var lastStatus = "尚未启动截图服务"
+            private set
+        var latestPreview: Bitmap? = null
+            private set
+        var lastOcr = ""
+            private set
     }
 
+    private val handler = Handler(Looper.getMainLooper())
     private var projection: MediaProjection? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var imageReader: ImageReader? = null
+    private var display: VirtualDisplay? = null
+    private var reader: ImageReader? = null
+    private var recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private var frame: Bitmap? = null
+    private var frameTime = 0L
+    private var lastImageTime = 0L
+    private var width = 0
+    private var height = 0
+    private var density = 0
+    private var generation = 0
+    private var destroyed = false
+    private var ocrBusy = false
+    private var monitoring = false
+    private var expected = ""
+    private var failures = 0
+    private var severe = false
+    var paused = false
+        private set
+    var frameCount = 0L
+        private set
+    val ready get() = display != null && !destroyed
 
-    private val paused = AtomicBoolean(false)
-
-    private val controlReceiver = object : BroadcastReceiver() {
-        override fun onReceive(
-            context: Context?,
-            intent: Intent?
-        ) {
-            when (intent?.action) {
-                ACTION_PAUSE -> paused.set(true)
-                ACTION_RESUME -> paused.set(false)
+    private val receiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context?, i: Intent?) {
+            when (i?.action) {
+                ACTION_PAUSE -> pause()
+                ACTION_RESUME -> resume()
+                Intent.ACTION_SCREEN_OFF -> {
+                    if (ready) alarm("屏幕已熄灭，必须人工确认", true, frame)
+                }
+            }
+        }
+    }
+    private val projectionCallback = object : MediaProjection.Callback() {
+        override fun onStop() {
+            if (!destroyed) {
+                alarm("系统已停止屏幕采集，请重新授权", true, frame)
+                stopSelf()
+            }
+        }
+        override fun onCapturedContentResize(w: Int, h: Int) {
+            if (Build.VERSION.SDK_INT >= 34 && w > 0 && h > 0 && !destroyed && display != null) {
+                resize(w, h)
             }
         }
     }
 
     override fun onCreate() {
         super.onCreate()
-
-        createNotificationChannel()
-
-        val filter = IntentFilter().apply {
-            addAction(ACTION_PAUSE)
-            addAction(ACTION_RESUME)
-        }
-
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(
-                controlReceiver,
-                filter,
-                RECEIVER_NOT_EXPORTED
-            )
-        } else {
-            registerReceiver(controlReceiver, filter)
+        instance = this
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("capture", "运行状态", NotificationManager.IMPORTANCE_LOW))
+        val alert = NotificationChannel("alerts", "识别异常", NotificationManager.IMPORTANCE_HIGH)
+        alert.enableVibration(true)
+        manager.createNotificationChannel(alert)
+        val filter = IntentFilter().apply { addAction(ACTION_PAUSE); addAction(ACTION_RESUME); addAction(Intent.ACTION_SCREEN_OFF) }
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(receiver, filter)
         }
     }
 
-    override fun onStartCommand(
-        intent: Intent?,
-        flags: Int,
-        startId: Int
-    ): Int {
-
-        val resultCode = intent?.getIntExtra(
-            EXTRA_RESULT_CODE,
-            0
-        ) ?: 0
-
-        val resultData = if (Build.VERSION.SDK_INT >= 33) {
-            intent?.getParcelableExtra(
-                EXTRA_RESULT_DATA,
-                Intent::class.java
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        if (projection != null) return START_NOT_STICKY
+        @Suppress("DEPRECATION")
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+            else intent?.getParcelableExtra<Intent>(EXTRA_RESULT_DATA)
+        if (data == null || intent?.getIntExtra(EXTRA_RESULT_CODE, 0) != Activity.RESULT_OK) {
+            stopSelf(); return START_NOT_STICKY
         }
-
-        if (resultData == null || resultCode == 0) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
-            } else {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification()
-                )
-            }
-
-            startProjection(resultCode, resultData)
-
+            val notification = runningNotification()
+            if (Build.VERSION.SDK_INT >= 29) startForeground(100, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            else startForeground(100, notification)
+            val manager = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            val p = manager.getMediaProjection(Activity.RESULT_OK, data) ?: error("未获得屏幕采集")
+            projection = p
+            p.registerCallback(projectionCallback, handler)
+            val metrics = screenMetrics()
+            density = metrics.densityDpi
+            width = metrics.widthPixels.coerceAtLeast(1)
+            height = metrics.heightPixels.coerceAtLeast(1)
+            reader = newReader(width, height)
+            display = p.createVirtualDisplay("VisualAutomationCapture", width, height, density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, handler)
+            updateStatus("截图服务运行中；请在测试页手动开启识别")
         } catch (e: Exception) {
+            alarm("屏幕采集启动失败：" + (e.message ?: e.javaClass.simpleName), true, null)
             stopSelf()
         }
-
         return START_NOT_STICKY
     }
 
-    private fun startProjection(
-        resultCode: Int,
-        data: Intent
-    ) {
+    @Suppress("DEPRECATION")
+    private fun screenMetrics(): DisplayMetrics = DisplayMetrics().also {
+        (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(it)
+    }
 
-        val manager = getSystemService(
-            MEDIA_PROJECTION_SERVICE
-        ) as MediaProjectionManager
-
-        projection = manager.getMediaProjection(
-            resultCode,
-            data
-        )
-
-        val metrics = resources.displayMetrics
-
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
-        val density = metrics.densityDpi
-
-        imageReader = ImageReader.newInstance(
-            width,
-            height,
-            PixelFormat.RGBA_8888,
-            2
-        )
-
-        imageReader?.setOnImageAvailableListener(
-            { reader ->
-
-                val image = reader.acquireLatestImage()
-                    ?: return@setOnImageAvailableListener
-
+    private fun newReader(w: Int, h: Int): ImageReader {
+        return ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2).apply {
+            setOnImageAvailableListener({ source ->
                 try {
-                    if (!paused.get()) {
-                        // 后续阶段：
-                        // 将截图转换为 Bitmap
-                        // 交给 OCR 和 OpenCV 识别
+                    val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                    image.use { im ->
+                        if (destroyed || source !== reader) return@use
+                        frameCount++
+                        val now = SystemClock.elapsedRealtime()
+                        lastImageTime = now
+                        if (now - frameTime < 700 && frame != null) return@use
+                        val plane = im.planes[0]
+                        val w0 = im.width
+                        val h0 = im.height
+                        val rowBytes = w0 * 4
+                        if (plane.pixelStride != 4 || plane.rowStride < rowBytes) return@use
+                        val packed = ByteBuffer.allocateDirect(rowBytes * h0)
+                        val pixels = plane.buffer.duplicate()
+                        for (y in 0 until h0) {
+                            pixels.limit(plane.buffer.limit())
+                            pixels.position(y * plane.rowStride)
+                            pixels.limit(y * plane.rowStride + rowBytes)
+                            packed.put(pixels)
+                        }
+                        packed.rewind()
+                        val next = Bitmap.createBitmap(w0, h0, Bitmap.Config.ARGB_8888)
+                        next.copyPixelsFromBuffer(packed)
+                        frame?.recycle()
+                        frame = next
+                        frameTime = now
                     }
-                } finally {
-                    image.close()
+                } catch (e: Exception) {
+                    if (!destroyed && source === reader && !severe) alarm("截图帧读取失败", true, null)
                 }
-
-            },
-            null
-        )
-
-        projection?.registerCallback(
-            object : MediaProjection.Callback() {
-                override fun onStop() {
-                    stopSelf()
-                }
-            },
-            null
-        )
-
-        virtualDisplay = projection?.createVirtualDisplay(
-            "VisualAutomationCapture",
-            width,
-            height,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            null
-        )
-    }
-
-    private fun createNotificationChannel() {
-
-        if (Build.VERSION.SDK_INT >= 26) {
-
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                "自动化运行状态",
-                NotificationManager.IMPORTANCE_LOW
-            )
-
-            val manager = getSystemService(
-                NotificationManager::class.java
-            )
-
-            manager.createNotificationChannel(channel)
+            }, handler)
         }
     }
-
-    private fun buildNotification(): Notification {
-
-        val builder = if (Build.VERSION.SDK_INT >= 26) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            Notification.Builder(this)
-        }
-
-        return builder
-            .setContentTitle("视觉自动化")
-            .setContentText("屏幕截图服务运行中")
-            .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setOngoing(true)
-            .build()
-    }
-
-    override fun onDestroy() {
-
+    private fun resize(w: Int, h: Int) {
+        if (w == width && h == height) return
         try {
-            unregisterReceiver(controlReceiver)
-        } catch (_: Exception) {
+            val old = reader
+            val replacement = newReader(w, h)
+            display?.setSurface(null)
+            display?.resize(w, h, density)
+            display?.setSurface(replacement.surface)
+            reader = replacement
+            old?.close()
+            width = w; height = h
+            frame?.recycle(); frame = null
+        } catch (e: Exception) { alarm("屏幕尺寸变化处理失败", true, null) }
+    }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (Build.VERSION.SDK_INT < 34 && ready) {
+            val m = screenMetrics()
+            resize(m.widthPixels, m.heightPixels)
         }
+    }
+    private fun screenUsable(): Boolean = ready &&
+        getSystemService(PowerManager::class.java).isInteractive &&
+        !getSystemService(KeyguardManager::class.java).isKeyguardLocked
 
-        virtualDisplay?.release()
-        imageReader?.close()
-        projection?.stop()
+    fun captureOnce(delayMs: Long = 5000) {
+        if (!ready || severe || paused) return
+        monitoring = false
+        val ticket = ++generation
+        updateStatus("5 秒后截图并识别；现在可以切换到测试应用")
+        handler.postDelayed({ if (ticket == generation && !destroyed) analyze(ticket, false) }, delayMs)
+    }
 
+    fun startMonitor(word: String) {
+        if (!ready || severe || paused || word.isBlank()) return
+        expected = word
+        failures = 0; monitoring = true
+        val ticket = ++generation
+        updateStatus("5 秒后开始识别监控，请切换到已授权的测试页面")
+        handler.postDelayed({ if (ticket == generation && monitoring) analyze(ticket, true) }, 5000)
+    }
+
+    private fun normalize(s: String) = s.replace(Regex("\\s+"), "").lowercase()
+    private fun analyze(ticket: Int, monitor: Boolean) {
+        if (ticket != generation || destroyed) return
+        if (!screenUsable()) { alarm("屏幕不可用或已锁定", true, frame); return }
+        if (ocrBusy) { handler.postDelayed({ analyze(ticket, monitor) }, 500); return }
+        val current = frame
+        if (current == null || SystemClock.elapsedRealtime() - lastImageTime > 12000) {
+            alarm("没有新的有效截图，请检查权限和屏幕状态", true, current); return
+        }
+        val copy = current.copy(Bitmap.Config.ARGB_8888, false) ?: run {
+            alarm("无法复制截图", true, null); return
+        }
+        latestPreview = copy
+        ocrBusy = true
+        recognizer.process(InputImage.fromBitmap(copy, 0))
+            .addOnSuccessListener { result ->
+                ocrBusy = false
+                if (destroyed || ticket != generation) return@addOnSuccessListener
+                lastOcr = result.text
+                if (!monitor) {
+                    if (result.text.isBlank()) alarm("截图没有识别到文字", false, copy, true)
+                    else updateStatus("截图与 OCR 已完成")
+                    return@addOnSuccessListener
+                }
+                val normalized = normalize(result.text)
+                val prohibited = listOf("验证码", "安全验证", "账号异常", "登录失效", "风险提示", "身份验证")
+                    .firstOrNull { normalized.contains(normalize(it)) }
+                if (prohibited != null) {
+                    alarm("发现需要人工处理的提示：" + prohibited, true, copy)
+                } else if (normalized.isBlank() || !normalized.contains(normalize(expected))) {
+                    retry(ticket, "未找到预期文字：" + expected, copy)
+                } else {
+                    failures = 0; paused = false
+                    updateStatus("OCR 监控正常：找到预期文字；不会自动点击其他应用")
+                    handler.postDelayed({ if (monitoring && ticket == generation) analyze(ticket, true) }, 2500)
+                }
+            }
+            .addOnFailureListener { e ->
+                ocrBusy = false
+                if (destroyed || ticket != generation) return@addOnFailureListener
+                if (monitor) retry(ticket, "OCR 失败：" + (e.message ?: "未知错误"), copy)
+                else alarm("OCR 失败：" + (e.message ?: "未知错误"), false, copy, true)
+            }
+    }
+    private fun retry(ticket: Int, reason: String, bitmap: Bitmap) {
+        failures++
+        if (failures >= 3) { alarm("连续识别失败，等待人工确认：" + reason, true, bitmap); return }
+        alarm(reason + "；暂停操作，3 秒后重新识别", false, bitmap, true)
+        handler.postDelayed({ if (monitoring && ticket == generation) analyze(ticket, true) }, 3000)
+    }
+
+    fun pause() {
+        ++generation; monitoring = false; paused = true
+        TouchAccessibilityService.executionEnabled = false
+        updateStatus("已暂停；无后续手势")
+    }
+    fun resume() {
+        if (!ready || !screenUsable()) { updateStatus("屏幕或截图服务不可用，请重新授权"); return }
+        ++generation; monitoring = false; failures = 0; paused = false; severe = false
+        getSystemService(NotificationManager::class.java).cancel(101)
+        updateStatus("人工确认完成。请重新启动需要的截图或 OCR 监控")
+    }
+    fun demoAlarm() = alarm("测试异常：已立即暂停，等待人工确认", true, frame)
+    private fun alarm(reason: String, isSevere: Boolean, bitmap: Bitmap?, keepMonitor: Boolean = false) {
+        paused = true
+        TouchAccessibilityService.executionEnabled = false
+        if (!keepMonitor || isSevere) { ++generation; monitoring = false }
+        if (isSevere) severe = true
+        if (bitmap != null && !bitmap.isRecycled) {
+            try {
+                File(filesDir, "last_anomaly.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                File(filesDir, "last_anomaly.txt").writeText(reason + "\n" + lastOcr)
+            } catch (_: Exception) {}
+        }
+        updateStatus("报警：" + reason)
+        try {
+            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 80)
+            tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+            handler.postDelayed({ tone.release() }, 900)
+        } catch (_: Exception) {}
+        try {
+            @Suppress("DEPRECATION")
+            val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+            vibrator.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
+        } catch (_: Exception) {}
+        try {
+            getSystemService(NotificationManager::class.java).notify(101,
+                Notification.Builder(this, "alerts").setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle(if (isSevere) "严重异常，需要人工确认" else "识别异常，已暂停")
+                    .setContentText(reason).setStyle(Notification.BigTextStyle().bigText(reason))
+                    .setContentIntent(openIntent()).setAutoCancel(true).build())
+        } catch (_: Exception) {}
+    }
+    private fun openIntent() = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    private fun runningNotification(): Notification = Notification.Builder(this, "capture")
+        .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("视觉自动化")
+        .setContentText(lastStatus).setContentIntent(openIntent()).setOngoing(true)
+        .addAction(Notification.Action.Builder(null, "停止采集", PendingIntent.getService(this, 2,
+            Intent(this, CaptureService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()).build()
+    private fun updateStatus(s: String) {
+        lastStatus = s
+        if (projection != null) try { getSystemService(NotificationManager::class.java).notify(100, runningNotification()) } catch (_: Exception) {}
+    }
+    override fun onDestroy() {
+        destroyed = true; ++generation; monitoring = false; paused = true
+        TouchAccessibilityService.executionEnabled = false
+        try { unregisterReceiver(receiver) } catch (_: Exception) {}
+        display?.release(); display = null
+        reader?.close(); reader = null
+        projection?.unregisterCallback(projectionCallback)
+        projection?.stop(); projection = null
+        frame?.recycle(); frame = null
+        recognizer.close()
+        handler.removeCallbacksAndMessages(null)
+        if (!lastStatus.startsWith("报警")) lastStatus = "截图服务已停止"
+        instance = null
         super.onDestroy()
     }
-
-    override fun onBind(intent: Intent?): IBinder? {
-        return null
-    }
+    override fun onBind(intent: Intent?): IBinder? = null
 }
