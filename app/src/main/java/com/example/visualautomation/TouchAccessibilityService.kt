@@ -31,6 +31,8 @@ class TouchAccessibilityService : AccessibilityService() {
     }
     fun tap(x: Float, y: Float, callback: (Boolean) -> Unit) =
         dispatch(Path().apply { moveTo(x, y) }, 80L, callback)
+    internal fun longPress(x: Float, y: Float, callback: (Boolean) -> Unit) =
+        dispatch(Path().apply { moveTo(x, y) }, 700L, callback)
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, callback: (Boolean) -> Unit) =
         dispatch(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 380L, callback)
     override fun onAccessibilityEvent(event: AccessibilityEvent?) { }

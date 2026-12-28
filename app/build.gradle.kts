@@ -15,9 +15,9 @@ android {
 
         targetSdk = 35
 
-        versionCode = 3
+        versionCode = 4
 
-        versionName = "0.2.1"
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -28,4 +28,5 @@ android {
 
 dependencies {
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    testImplementation("junit:junit:4.13.2")
 }

@@ -67,6 +67,7 @@ class CaptureService : Service() {
     private var height = 0
     private var density = 0
     private var generation = 0
+    private var localDemoStartedAt = 0L
     private var destroyed = false
     private var ocrBusy = false
     private var monitoring = false
@@ -218,6 +219,56 @@ class CaptureService : Service() {
     private fun screenUsable(): Boolean = ready &&
         getSystemService(PowerManager::class.java).isInteractive &&
         !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    // Offline fixture capture. Tokens invalidate on pause, lock, stop or mode change.
+    internal fun beginLocalDemo(): Int? {
+        if (!screenUsable() || severe || paused) return null
+        monitoring = false
+        failures = 0
+        TouchAccessibilityService.executionEnabled = false
+        localDemoStartedAt = SystemClock.elapsedRealtime()
+        val ticket = ++generation
+        updateStatus("离线手势演练进行中")
+        return ticket
+    }
+
+    internal fun isLocalDemoActive(ticket: Int): Boolean =
+        !destroyed && !severe && ticket == generation && screenUsable()
+
+    internal fun copyLocalDemoFrame(ticket: Int): Bitmap? {
+        if (!isLocalDemoActive(ticket) || frameTime < localDemoStartedAt) return null
+        return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+    }
+
+    internal fun localDemoRetry(ticket: Int, detail: String) {
+        if (!isLocalDemoActive(ticket)) return
+        // Stay paused while re-recognizing; no gestures until successful recovery.
+        alarm("离线演练：" + detail + "；暂停手势并复核", false, null, true)
+    }
+
+    internal fun recoverLocalDemo(ticket: Int): Boolean {
+        if (!isLocalDemoActive(ticket)) return false
+        if (paused) {
+            paused = false
+            getSystemService(NotificationManager::class.java).cancel(101)
+            updateStatus("离线手势演练恢复")
+        }
+        return true
+    }
+
+    internal fun endLocalDemo(ticket: Int, result: String, failed: Boolean) {
+        if (ticket != generation || destroyed) return
+        TouchAccessibilityService.executionEnabled = false
+        if (failed) {
+            alarm("离线演练：" + result, true, null)
+        } else {
+            ++generation
+            paused = false
+            monitoring = false
+            getSystemService(NotificationManager::class.java).cancel(101)
+            updateStatus(result)
+        }
+    }
 
     fun captureOnce(delayMs: Long = 5000) {
         if (!ready || severe || paused) return

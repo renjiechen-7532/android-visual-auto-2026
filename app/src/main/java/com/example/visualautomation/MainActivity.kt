@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.2.1 · 权限引导测试版")
+        body("0.3.0 · 离线全自动演练版")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
@@ -132,6 +132,10 @@ class MainActivity : Activity() {
         }
         root.addView(preview, LinearLayout.LayoutParams(-1, -2))
         result = body("").apply { visibility = View.GONE; setTextIsSelectable(true) }
+        title("离线全自动演练")
+        body("通过模拟桌面、测试卡片、两种登记页面及本地计时，验证截图识别、实际单击、长按、滑动、页面切换和异常报警。不访问真实应用、相册、账号或广告服务。")
+        button("运行两类模拟流程（2 项）") { startLocalDemo(2) }
+        button("运行全部模拟流程（6 项）") { startLocalDemo(6) }
         title("OCR 预期文字监控")
         body("输入测试页面中应持续出现的文字或数字，再在 5 秒内切换到获准测试的页面。缺失或识别失败立即暂停报警，最多自动复核两次。")
         edit = EditText(this).apply {
@@ -349,6 +353,14 @@ class MainActivity : Activity() {
         if (s == null || !s.ready) { toast("请先开启屏幕截图授权"); return null }
         return s
     }
+    private fun startLocalDemo(count: Int) {
+        val s = service() ?: return
+        if (s.paused) { toast("请先人工确认恢复"); return }
+        if (TouchAccessibilityService.instance == null) {
+            toast("请先授权并开启无障碍手势服务"); return
+        }
+        startActivity(Intent(this, LocalDemoActivity::class.java).putExtra("demo_count", count))
+    }
     private fun updateTarget() { target.text = "测试区域 · 点击 " + hits + " 次 · 滑动 " + swipes + " 次" }
     private fun testGesture(swipe: Boolean) {
         val service = TouchAccessibilityService.instance
@@ -408,6 +420,6 @@ class MainActivity : Activity() {
             }, 600)
         }
     }
-    override fun onPause() { activityResumed = false; handler.removeCallbacks(refresh); super.onPause() }
+    override fun onPause() { activityResumed = false; TouchAccessibilityService.executionEnabled = false; handler.removeCallbacks(refresh); super.onPause() }
     override fun onDestroy() { permissionDialog?.dismiss(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 }

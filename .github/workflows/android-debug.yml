@@ -32,6 +32,9 @@ jobs:
           test -d "$ANDROID_HOME"
           ls "$ANDROID_HOME"
 
+      - name: Test offline recognition rules
+        run: gradle --no-daemon testDebugUnitTest --stacktrace
+
       - name: Build APK
         run: gradle --no-daemon assembleDebug --stacktrace --info
 
