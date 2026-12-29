@@ -117,8 +117,11 @@ internal class DesktopOpenRunner(
                         retry("截图尺寸与系统显示尺寸不同，或目标坐标无效；截图 ${w}×$h")
                         return@addOnSuccessListener
                     }
+                    val point = TapPoint.inside(box.left,box.top,box.right,box.bottom) ?: run {
+                        retry("目标范围太小，无法安全选择非中心落点"); return@addOnSuccessListener
+                    }
                     if (!alive() || !touch.standaloneDesktopCurrent(epoch) ||
-                        !touch.standaloneDesktopArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+                        !touch.standaloneDesktopArea(epoch, point.x, point.y)) {
                         retry("目标区域未通过当前桌面窗口及遮挡校验"); return@addOnSuccessListener
                     }
                     if (!service.recoverLocalDemo(ticket)) { stop("任务状态改变，取消点击", true); return@addOnSuccessListener }
@@ -126,10 +129,10 @@ internal class DesktopOpenRunner(
                     tapped = true
                     handler.postDelayed({ if (running) stop("未收到手势结果，不重复点击", true) }, 6500L)
                     stage = "桌面启动点击"
-                    observed = "唯一目标名称已确认；准备派发一次点击"
+                    observed = "已确认唯一目标，落点 ${point.x.toInt()}, ${point.y.toInt()}"
                     status("已确认唯一名称，执行一次桌面点击")
                     TouchAccessibilityService.executionEnabled = true
-                    touch.standaloneDesktopTap(box.exactCenterX(), box.exactCenterY(), epoch) { ok ->
+                    touch.standaloneDesktopTap(point.x, point.y, epoch) { ok ->
                         TouchAccessibilityService.executionEnabled = false
                         if (running) {
                             if (ok) stop("已派发一次桌面启动点击，请核对打开的是所选应用")

@@ -616,16 +616,19 @@ internal class ProjectNavigationRunner(
         if (!alive() || !sameScope(desktop, epoch) || !validBox(box, w, h) || !service.recoverLocalDemo(ticket)) {
             stop("动作前安全校验未通过", true); return
         }
-        if (desktop && !touch.standaloneDesktopArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+        val point = TapPoint.inside(box.left,box.top,box.right,box.bottom) ?: run {
+            retry("目标范围太小，无法安全选择非中心落点"); return
+        }
+        if (desktop && !touch.standaloneDesktopArea(epoch, point.x, point.y)) {
             retry("桌面目标被遮挡或窗口已变化，等待新截图。" + touch.standaloneDesktopDiagnostic())
             return
         }
-        if (!desktop && !touch.verifyProjectArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+        if (!desktop && !touch.verifyProjectArea(epoch, point.x, point.y)) {
             retry("点击区域未通过窗口校验；" + touch.foregroundDiagnostic(false))
             return
         }
         lastAction = stageLabel() + " → " + (if(longPress) "长按" else "单击") +
-            "（截图定位于 ${box.centerX()}, ${box.centerY()}）"
+            "（落点 ${point.x.toInt()}, ${point.y.toInt()}）"
         if (desktop && next == Stage.LIST) waitingForA = true
         move(next, prior)
         service.crossStatus(ticket, when (next) {
@@ -655,10 +658,10 @@ internal class ProjectNavigationRunner(
             }
         }
         if (desktop) {
-            touch.standaloneDesktopTap(box.exactCenterX(), box.exactCenterY(), epoch, done)
+            touch.standaloneDesktopTap(point.x, point.y, epoch, done)
             touch.endStandaloneDesktop()
         }
-        else touch.projectGesture(box.exactCenterX(), box.exactCenterY(), epoch, longPress, done)
+        else touch.projectGesture(point.x, point.y, epoch, longPress, done)
     }
 
     private fun returnHome(epoch: Long) {
