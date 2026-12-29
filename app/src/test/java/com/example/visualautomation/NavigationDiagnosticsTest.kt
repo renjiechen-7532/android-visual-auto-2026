@@ -12,6 +12,15 @@ class NavigationDiagnosticsTest {
         assertNull(NavigationTransientRules.identify(listOf("广告", "跳过", "28秒后可获得奖励")))
         assertNull(NavigationTransientRules.identify(listOf("安全验证", "加载中")))
     }
+    @Test fun delayedRenderingDoesNotCountAsFailureDuringGrace() {
+        assertTrue(NavigationTiming.settling("OPENING", 9999L))
+        assertFalse(NavigationTiming.settling("OPENING", 10000L))
+        assertTrue(NavigationTiming.settling("DETAIL", 7999L))
+        assertFalse(NavigationTiming.settling("DETAIL", 8000L))
+        assertTrue(NavigationTiming.settling("SAVE_DIALOG", 2999L))
+        assertFalse(NavigationTiming.settling("SAVE_DIALOG", 3000L))
+        assertEquals(500L, NavigationTiming.SAVE_OBSERVE_MS)
+    }
     @Test fun ringsOnlyOncePerIncident() {
         val alarm = AlarmEpisode()
         assertTrue(alarm.register())

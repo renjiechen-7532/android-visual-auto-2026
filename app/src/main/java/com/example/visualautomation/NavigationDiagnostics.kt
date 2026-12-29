@@ -17,6 +17,21 @@ internal object NavigationTransientRules {
         return null
     }
 }
+/** Render-settling window is not a failed recognition attempt. Ready targets can proceed immediately. */
+internal object NavigationTiming {
+    const val NORMAL_OCR_MS = 1800L
+    const val NORMAL_SAMPLE_MS = 1200L
+    const val AFTER_ACTION_MS = 2500L
+    const val SAVE_OBSERVE_MS = 500L
+    const val SAVE_SAMPLE_MS = 350L
+    fun graceMs(stage: String): Long = when (stage) {
+        "LIST", "OPENING", "SCANNER", "MINI_HOME", "MINI_LEVELS", "MINI_PROFILE" -> 10000L
+        "DETAIL" -> 8000L
+        "SAVE_DIALOG", "SAVED" -> 3000L
+        else -> 5000L
+    }
+    fun settling(stage: String, elapsedMs: Long): Boolean = elapsedMs < graceMs(stage)
+}
 internal data class FailureContext(
     val stage: String,
     val expected: String,

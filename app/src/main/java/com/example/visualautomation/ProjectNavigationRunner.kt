@@ -60,7 +60,7 @@ internal class ProjectNavigationRunner(
         deadline = changedAt + (if (allowsStartupWait(next)) 35000L else 18000L)
         observed = "正在等待动作后的新截图"
         evidence = ""; lastTransient = null; lastFrameState = ""; lastFailure = ""; lastInspectedStamp = -1L
-        service.setProjectSampling(ticket, if (next == Stage.SAVED || next == Stage.SAVE_DIALOG) 350L else 1000L)
+        service.setProjectSampling(ticket, if (next == Stage.SAVED || next == Stage.SAVE_DIALOG) NavigationTiming.SAVE_SAMPLE_MS else NavigationTiming.NORMAL_SAMPLE_MS)
     }
     private fun allowsStartupWait(s: Stage) = s in setOf(Stage.LIST, Stage.OPENING, Stage.SCANNER, Stage.MINI_HOME, Stage.MINI_LEVELS, Stage.MINI_PROFILE)
     private fun stageLabel(): String = when (stage) {
@@ -104,13 +104,13 @@ internal class ProjectNavigationRunner(
     private fun failureContext(): FailureContext = FailureContext(
         stageLabel(), expectedTarget(), observed + (if (lastFrameState.isBlank()) "" else "；$lastFrameState"),
         "最近动作：$lastAction\n" + evidence,
-        if (failures == 0) "直接暂停（未发送未经确认的手势）" else "第 ${failures.coerceAtMost(3)} 次识别失败；最多复核 2 次"
+        if (failures == 0) "等待页面稳定或直接暂停；未发送未经确认的手势" else "第 ${failures.coerceAtMost(3)} 次识别失败；最多复核 2 次"
     )
     internal fun secondaryStage(): Boolean = stage in setOf(Stage.SCANNER, Stage.ALBUM, Stage.MINI_HOME,
         Stage.MINI_LEVELS, Stage.MINI_PROFILE, Stage.LOGIN, Stage.LOGIN_MENU, Stage.LOGIN_VERIFY, Stage.LOGIN_DONE)
 
     private fun alive() = running && service.isLocalDemoActive(ticket) && TouchAccessibilityService.instance != null
-    private fun schedule(ms: Long = if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 500L else 1350L) { if (running) handler.postDelayed({ inspect() }, ms) }
+    private fun schedule(ms: Long = if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) NavigationTiming.SAVE_OBSERVE_MS else NavigationTiming.NORMAL_OCR_MS) { if (running) handler.postDelayed({ inspect() }, ms) }
 
     private fun inspect() {
         if (!alive()) { stop("截图或手势服务不可用", true); return }
@@ -136,14 +136,14 @@ internal class ProjectNavigationRunner(
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
         if (desktop && touch.scope != CrossScope.HOME) {
             observed = "前台不是系统桌面（${touch.scope.name}）"
-            if (now - changedAt > 3500L && !touch.navigationForeground && touch.scope != CrossScope.OWN)
+            if (!NavigationTiming.settling(stage.name, now-changedAt) && !touch.navigationForeground && touch.scope != CrossScope.OWN)
                 stop("未处于系统桌面，拒绝手势", true)
             else schedule()
             return
         }
         if (!desktop && !touch.navigationForeground) {
             observed = "前台不属于已选应用（${touch.scope.name}）"
-            if (now - changedAt > 3500L && touch.scope != CrossScope.HOME)
+            if (!NavigationTiming.settling(stage.name, now-changedAt) && touch.scope != CrossScope.HOME)
                 stop("未进入已选应用或已离开该应用，拒绝手势", true)
             else schedule()
             return
@@ -248,14 +248,14 @@ internal class ProjectNavigationRunner(
     private fun clearTransient() {
         if (lastTransient != null) {
             lastTransient = null
-            service.setProjectSampling(ticket, if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 350L else 1000L)
+            service.setProjectSampling(ticket, if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) NavigationTiming.SAVE_SAMPLE_MS else NavigationTiming.NORMAL_SAMPLE_MS)
         }
     }
 
     private fun processProjectPage(page: ProjectPage, lines: List<Text.Line>, bitmap: Bitmap, w: Int, h: Int, epoch: Long) {
         if (page == ProjectPage.BLOCKED) { stop("出现非导航操作或安全提示，请人工处理", true); return }
         if (page == previous && stage != Stage.DETAIL && !(stage == Stage.SAVED && page == ProjectPage.SAVED)) {
-            if (stage == Stage.OPENING && SystemClock.elapsedRealtime()-changedAt >= 5500L)
+            if (stage == Stage.OPENING)
                 retry("点击项目后仍只识别到下方项目列表，未确认新弹窗或详情")
             else schedule()
             return
@@ -287,8 +287,7 @@ internal class ProjectNavigationRunner(
             Stage.DETAIL -> {
                 if(page == ProjectPage.NOTICE || page == ProjectPage.NOTICE_INCOMPLETE) {
                     // Confirmation has already been dispatched: never press the same acknowledgement twice.
-                    if (SystemClock.elapsedRealtime()-changedAt < 3000L) schedule()
-                    else retry("已经发送我已知晓点击，但提示仍在屏幕上，未进入二维码详情"); return
+                    retry("已经发送我已知晓点击，但提示仍在屏幕上，未进入二维码详情"); return
                 }
                 if (page != ProjectPage.DETAIL) { unknownOrUnexpected(page, "预期二维码详情"); return }
                 codeAction(lines, bitmap, w, h, epoch)
@@ -313,9 +312,7 @@ internal class ProjectNavigationRunner(
     }
 
     private fun unknownOrUnexpected(page: ProjectPage, message: String) {
-        if (page == ProjectPage.UNKNOWN && allowsStartupWait(stage) && SystemClock.elapsedRealtime()-changedAt < 5000L) schedule()
-        else if (page == ProjectPage.UNKNOWN || page == ProjectPage.NOTICE_INCOMPLETE) retry(message + "，没有获得必要的动作目标")
-        else stop(message + "，当前页面不符", true)
+        retry(message + if (page == ProjectPage.UNKNOWN || page == ProjectPage.NOTICE_INCOMPLETE) "，没有获得必要的动作目标" else "；当前页面：" + page.label)
     }
 
     private fun exactBox(text: String, lines: List<Text.Line>): Rect? = exactBoxes(text, lines).singleOrNull()
@@ -503,8 +500,7 @@ internal class ProjectNavigationRunner(
                     }
                     else -> {
                         // Known startup/loading pages may transition automatically; never click advertisements.
-                        if(allowsStartupWait(stage) && SystemClock.elapsedRealtime()-changedAt<5000L)schedule()
-                        else retry("无法识别已知的小程序导航页面")
+                        retry("无法识别已知的小程序导航页面")
                     }
                 }
             }
@@ -606,7 +602,7 @@ internal class ProjectNavigationRunner(
             TouchAccessibilityService.executionEnabled = false
             if (running) {
                 if (!ok) stop("系统手势失败或取消", true)
-                else schedule(if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 500L else 1350L)
+                else schedule(if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) NavigationTiming.SAVE_OBSERVE_MS else NavigationTiming.AFTER_ACTION_MS)
             }
         }
         if (desktop) touch.desktopLabelTap(box.exactCenterX(), box.exactCenterY(), epoch, done)
@@ -630,6 +626,13 @@ internal class ProjectNavigationRunner(
     private fun retry(message: String) {
         TouchAccessibilityService.executionEnabled = false
         lastFailure = message
+        // OCR may observe the old page, a partially painted sheet, or a slow transition.
+        // A missing target during this window does not count as a recognition failure.
+        if (NavigationTiming.settling(stage.name, SystemClock.elapsedRealtime() - changedAt)) {
+            service.crossStatus(ticket, "等待页面稳定（静默复核）：${stageLabel()}")
+            schedule()
+            return
+        }
         if (++failures >= 3) { stop(message + "；连续三次失败", true); return }
         service.projectRetry(ticket, message, failureContext(), secondaryStage())
         schedule(2300L)

@@ -98,11 +98,11 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.0 · OCR 动态扫码导航与诊断")
+        body("0.8.1 · OCR 动态扫码导航与诊断")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
-        body("同一异常只响一次，复核时不点击未确认的目标。可查看、复制诊断报告。")
+        body("页面过渡先静默等待，目标明确即可继续。同一异常只响一次。可查看、复制诊断报告。")
         title("权限与采集")
         button("一键检查并申请权限") { showPermissionGuide(0) }
         button("开启通知权限") { openNotificationPermission(false) }

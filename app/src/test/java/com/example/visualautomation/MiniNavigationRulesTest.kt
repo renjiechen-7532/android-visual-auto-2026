@@ -10,6 +10,12 @@ class MiniNavigationRulesTest {
         assertEquals(MiniPage.LOGIN, MiniNavigationRules.identify(listOf("您的昵称","您的编号","保存","取消")))
         assertEquals(MiniPage.LOGIN, MiniNavigationRules.identify(listOf("您的昵称","您的编号","确定","取消")))
     }
+    @Test fun unrelatedLabelsMayBeMissing(){
+        assertEquals(MiniPage.IDIOM_LEVELS, MiniNavigationRules.identify(listOf("关卡选择","登录")))
+        assertEquals(MiniPage.QUIZ_PROFILE, MiniNavigationRules.identify(listOf("答题卡","答题","登录")))
+        assertEquals(MiniPage.QUIZ_HOME, MiniNavigationRules.identify(listOf("参与答题","首页","答题")))
+        assertEquals(MiniPage.LOGIN, MiniNavigationRules.identify(listOf("您的编号","保存","取消")))
+    }
     @Test fun refusesOtherPages(){
         assertEquals(MiniPage.BLOCKED, MiniNavigationRules.identify(listOf("确认观看激励视频","确定","取消")))
         assertEquals(MiniPage.BLOCKED, MiniNavigationRules.identify(listOf("验证码","登录","确认")))
