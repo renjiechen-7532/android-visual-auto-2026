@@ -1,9 +1,7 @@
-<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <application android:allowBackup="false" android:label="@string/fixture_name"
-        android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <activity android:name=".FixtureActivity" android:exported="true" android:screenOrientation="portrait"
-            android:launchMode="singleTop">
+    <queries><package android:name="com.example.visualautomation.fixture.beta"/></queries>
+    <application android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false" android:label="@string/fixture_name">
+        <activity android:name=".FixtureActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

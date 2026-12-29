@@ -1,6 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">视觉自动化</string>
-    <string name="accessibility_description">视觉自动化无障碍服务，用于执行用户授权的屏幕点击和滑动操作。</string>
-    <string name="window_identity_description">可选的窗口身份校验。系统授权允许读取窗口内容；本服务仅在用户启动的导航中读取焦点应用包名和窗口区域，不遍历控件、不读取文字、不执行手势。</string>
+    <string name="hands_description">根据你启动的任务派发手势和返回桌面，使用窗口事件包名核对前台，不读取控件树。</string>
+    <string name="focus_description">选用实时窗口检查。系统会授予读取内容能力，本程序只核对焦点应用包名和窗口范围，不读取控件文字。</string>
 </resources>
