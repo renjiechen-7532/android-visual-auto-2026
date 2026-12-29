@@ -69,6 +69,7 @@ class CaptureService : Service() {
     private var generation = 0
     private var localDemoStartedAt = 0L
     private var crossRunner: CrossAppRunner? = null
+    private var desktopRunner: DesktopOpenRunner? = null
     private var destroyed = false
     private var ocrBusy = false
     private var monitoring = false
@@ -272,7 +273,7 @@ class CaptureService : Service() {
     }
 
     internal fun startCrossAppTest(): Boolean {
-        if (crossRunner?.running == true || TouchAccessibilityService.instance == null ||
+        if (desktopRunner?.running == true || crossRunner?.running == true || TouchAccessibilityService.instance == null ||
             !CrossTargets.installedAndTrusted(this, CrossTargets.A) ||
             !CrossTargets.installedAndTrusted(this, CrossTargets.B)) return false
         val ticket = beginLocalDemo() ?: return false
@@ -289,6 +290,52 @@ class CaptureService : Service() {
 
     internal fun crossLaunchFailed() {
         crossRunner?.stop("无法启动独立测试应用", true)
+    }
+
+    internal fun startDesktopOpen(name: String): Boolean {
+        if (!DesktopNameRules.valid(name) || crossRunner?.running == true ||
+            desktopRunner?.running == true || TouchAccessibilityService.instance?.scope != CrossScope.OWN) return false
+        val ticket = beginLocalDemo() ?: return false
+        desktopRunner?.dispose()
+        latestPreview = null
+        lastOcr = ""
+        val runner = DesktopOpenRunner(this, ticket, name)
+        desktopRunner = runner
+        runner.start()
+        return true
+    }
+
+    internal fun copyDesktopFrame(ticket: Int, homeEpoch: Long): Bitmap? {
+        if (!isLocalDemoActive(ticket) || frameTime < homeEpoch || frameTime < localDemoStartedAt ||
+            TouchAccessibilityService.instance?.scope != CrossScope.HOME) return null
+        return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+    }
+
+    internal fun recordDesktopObservation(ticket: Int, screen: Bitmap, text: String) {
+        if (!isLocalDemoActive(ticket) || TouchAccessibilityService.instance?.scope != CrossScope.HOME) return
+        latestPreview = try { screen.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+        lastOcr = text
+    }
+
+    internal fun desktopRetry(ticket: Int, message: String) {
+        if (isLocalDemoActive(ticket)) alarm("桌面识别：" + message + "，已暂停复核", false, latestPreview, true)
+    }
+
+    internal fun endDesktopOpen(ticket: Int, message: String, failed: Boolean) {
+        if (ticket != generation || destroyed) return
+        TouchAccessibilityService.executionEnabled = false
+        if (failed) alarm("桌面启动：" + message, true, latestPreview)
+        else {
+            ++generation
+            paused = false
+            monitoring = false
+            getSystemService(NotificationManager::class.java).cancel(101)
+            updateStatus(message)
+        }
+    }
+
+    internal fun desktopLaunchFailed() {
+        desktopRunner?.stop("无法返回系统桌面", true)
     }
 
     fun captureOnce(delayMs: Long = 5000) {
@@ -416,6 +463,7 @@ class CaptureService : Service() {
         if (projection != null) try { getSystemService(NotificationManager::class.java).notify(100, runningNotification()) } catch (_: Exception) {}
     }
     override fun onDestroy() {
+        desktopRunner?.dispose(); desktopRunner = null
         crossRunner?.dispose(); crossRunner = null
         destroyed = true; ++generation; monitoring = false; paused = true
         TouchAccessibilityService.executionEnabled = false

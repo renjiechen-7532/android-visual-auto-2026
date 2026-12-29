@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.4.0 · 真实跨应用测试版")
+        body("0.5.0 · 桌面 OCR 启动")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
@@ -132,6 +132,29 @@ class MainActivity : Activity() {
         }
         root.addView(preview, LinearLayout.LayoutParams(-1, -2))
         result = body("").apply { visibility = View.GONE; setTextIsSelectable(true) }
+        title("桌面应用启动")
+        body("填写桌面图标下显示的完整名称，确保两个图标在当前桌面页。选择一次启动后，程序返回系统桌面、截图 OCR 并在唯一匹配时点击一次。打开应用后不会继续操作应用内页面。")
+        val names = getPreferences(MODE_PRIVATE)
+        fun appNameField(label: String, key: String): EditText {
+            body(label)
+            return EditText(this).apply {
+                hint = "输入桌面显示的完整名称"
+                setSingleLine(true)
+                filters = arrayOf(android.text.InputFilter.LengthFilter(40))
+                setText(names.getString(key, ""))
+                setTextColor(Color.rgb(13, 36, 66))
+                root.addView(this, LinearLayout.LayoutParams(-1, -2))
+            }
+        }
+        val nameA = appNameField("软件 A", "desktop_app_a")
+        val nameB = appNameField("软件 B", "desktop_app_b")
+        fun saveNames() {
+            names.edit().putString("desktop_app_a", nameA.text.toString().trim())
+                .putString("desktop_app_b", nameB.text.toString().trim()).apply()
+        }
+        button("回桌面并打开软件 A") { saveNames(); startDesktopOpen(nameA.text.toString().trim()) }
+        button("回桌面并打开软件 B") { saveNames(); startDesktopOpen(nameB.text.toString().trim()) }
+        body("启动前请收起输入法键盘。找不到目标名称、识别重复或离开桌面，程序会停止并报警。")
         title("真实跨应用测试")
         body("安装本版本配套的两个独立测试应用后，可以在后台实际跨应用执行截图识别、点击、长按、滑动和返回 Android 系统桌面。仅限同次构建签名的测试应用。")
         button("启动真实跨 APP 测试") { startCrossAppTest() }
@@ -355,6 +378,21 @@ class MainActivity : Activity() {
         val s = CaptureService.instance
         if (s == null || !s.ready) { toast("请先开启屏幕截图授权"); return null }
         return s
+    }
+    private fun startDesktopOpen(name: String) {
+        if (!DesktopNameRules.valid(name)) { toast("请先输入完整的软件名称"); return }
+        val s = service() ?: return
+        if (s.paused) { toast("请先人工确认恢复"); return }
+        val touch = TouchAccessibilityService.instance
+        if (touch == null) { toast("请开启无障碍手势服务"); return }
+        if (!hasWindowFocus() || touch.scope != CrossScope.OWN) {
+            toast("请收起键盘，回到本应用主界面再试"); return
+        }
+        if (!s.startDesktopOpen(name)) { toast("无法启动桌面识别，请检查服务是否正在运行其他任务"); return }
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { s.desktopLaunchFailed(); toast("系统无法返回桌面") }
     }
     private fun startCrossAppTest() {
         val s = service() ?: return
