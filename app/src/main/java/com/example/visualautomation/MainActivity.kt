@@ -60,6 +60,7 @@ class MainActivity : Activity() {
                 "  |  已接收帧：" + (s?.frameCount ?: 0) +
                 "\n通知：" + (if (notificationsEnabled()) "已允许" else "未允许") +
                 "  |  截图：" + (if (s?.ready == true) "已授权（连接中）" else "采集未连接") +
+                "\n窗口校验：" + (if (WindowIdentityService.instance != null) "已连接（可选）" else "未开启（仅事件校验）") +
                 "\n运行状态：" + (if (s == null) "未运行" else if (s.paused) "暂停手势" else if (s.ready) "运行中" else "启动中")
             if (showingPreview) {
                 val current = CaptureService.latestPreview
@@ -98,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.3 · OCR 动态扫码导航与诊断")
+        body("0.8.4 · OCR 动态扫码导航与窗口校验")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
@@ -109,6 +110,13 @@ class MainActivity : Activity() {
         button("开启通知权限") { openNotificationPermission(false) }
         button("授权全屏截图并启动") { requestProjection(false) }
         button("打开无障碍设置") { openAccessibilityGuide(false) }
+        button("启用可选窗口校验（系统浮层误判）") {
+            AlertDialog.Builder(this)
+                .setTitle("可选窗口校验")
+                .setMessage("用于识别真正获得焦点的应用并检查上层窗口遮挡。Android 会授予读取窗口内容的能力；此服务实际仅在导航期间读取焦点应用包名与窗口区域，不读取控件文字、不执行手势。原有手势服务权限不变。若同意，请在设置中手动开启「视觉自动化窗口校验（可选）」。")
+                .setPositiveButton("打开设置") { _, _ -> openAccessibilitySettings(false) }
+                .setNegativeButton("暂不开启", null).show()
+        }
         button("打开本应用系统详情") {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + packageName)))
         }
@@ -227,7 +235,7 @@ class MainActivity : Activity() {
         }
         root.addView(target, LinearLayout.LayoutParams(-1, dp(112)))
         gestureStatus = body("等待手势测试")
-        button("执行一次模拟点击") { testGesture(false) }
+        button("测试小范围随机点击（仅本应用）") { testGesture(false) }
         button("执行一次模拟滑动") { testGesture(true) }
         body("跨应用导航只在选定前台范围内进行。识别截图在本机处理，例外报警图存应用私有目录；不要用于未经授权的场景。")
         setContentView(scroll)
@@ -512,7 +520,11 @@ class MainActivity : Activity() {
             gestureStatus.text = if (ok) "系统手势已完成，请检查蓝色区域计数" else "手势失败或取消"
         }
         if (swipe) service.swipe(x - target.width / 4f, y, x + target.width / 4f, y, callback)
-        else service.tap(x, y, callback)
+        else {
+            val dx = target.width * 0.08f * (kotlin.random.Random.nextFloat() * 2f - 1f)
+            val dy = target.height * 0.08f * (kotlin.random.Random.nextFloat() * 2f - 1f)
+            service.tap(x + dx, y + dy, callback)
+        }
     }
     @Deprecated("Activity result API")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

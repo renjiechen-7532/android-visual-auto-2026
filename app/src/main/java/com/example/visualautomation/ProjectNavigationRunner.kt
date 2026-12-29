@@ -139,7 +139,7 @@ internal class ProjectNavigationRunner(
             stop(reason, true); return
         }
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
-        val scopeConfirmed = if (desktop) touch.scope == CrossScope.HOME else touch.navigationForeground
+        val scopeConfirmed = if (desktop) touch.scope == CrossScope.HOME else touch.refreshNavigationForeground()
         when (foregroundRecovery.evaluate(scopeConfirmed, now)) {
             ForegroundDecision.READY -> Unit
             ForegroundDecision.WAIT_WITHOUT_GESTURE -> {
@@ -480,12 +480,15 @@ internal class ProjectNavigationRunner(
                     !validBox(Rect(0,0,w,h),w,h)||!service.recoverLocalDemo(ticket)){
                     stop("相册滑动校验失败",true);return
                 }
+                if(!touch.verifyProjectArea(epoch,x,y1,x,y2)){
+                    retry("相册滑动区域未通过窗口校验；"+touch.foregroundDiagnostic(false));return
+                }
                 scrolls++;move(Stage.ALBUM)
                 service.crossStatus(ticket,"相册未见匹配图片，滑动查找第 ${scrolls} 次")
                 TouchAccessibilityService.executionEnabled=true
                 touch.projectSwipe(x,y1,x,y2,epoch){ok->
                     TouchAccessibilityService.executionEnabled=false
-                    if(running){if(ok)schedule(1000)else stop("相册滑动失败",true)}
+                    if(running){if(ok)schedule(1000)else stop("相册滑动失败；"+touch.foregroundDiagnostic(false),true)}
                 }
             }
             Stage.MINI_HOME, Stage.MINI_LEVELS, Stage.MINI_PROFILE -> {
@@ -583,7 +586,7 @@ internal class ProjectNavigationRunner(
     private fun sameScope(desktop: Boolean, epoch: Long): Boolean {
         val touch = TouchAccessibilityService.instance ?: return false
         return if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
-        else touch.navigationForeground && touch.navigationEpoch == epoch
+        else touch.refreshNavigationForeground() && touch.navigationEpoch == epoch
     }
 
     @Suppress("DEPRECATION")
@@ -599,6 +602,10 @@ internal class ProjectNavigationRunner(
         val touch = TouchAccessibilityService.instance ?: run { stop("手势服务断开", true); return }
         if (!alive() || !sameScope(desktop, epoch) || !validBox(box, w, h) || !service.recoverLocalDemo(ticket)) {
             stop("动作前安全校验未通过", true); return
+        }
+        if (!desktop && !touch.verifyProjectArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+            retry("点击区域未通过窗口校验；" + touch.foregroundDiagnostic(false))
+            return
         }
         lastAction = stageLabel() + " → " + (if(longPress) "长按" else "单击") +
             "（截图定位于 ${box.centerX()}, ${box.centerY()}）"
@@ -625,7 +632,7 @@ internal class ProjectNavigationRunner(
         val done: (Boolean) -> Unit = { ok ->
             TouchAccessibilityService.executionEnabled = false
             if (running) {
-                if (!ok) stop("系统手势失败或取消", true)
+                if (!ok) stop("系统手势失败或取消；" + touch.foregroundDiagnostic(desktop), true)
                 else schedule(if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) NavigationTiming.SAVE_OBSERVE_MS else NavigationTiming.AFTER_ACTION_MS)
             }
         }

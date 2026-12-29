@@ -23,6 +23,36 @@ class TouchAccessibilityService : AccessibilityService() {
     private var lastWindowPackage: String? = null
     private var previousWindowPackage: String? = null
     private var lastTargetEventAt: Long? = null
+    private var windowProofRequired = false
+    private var windowProof: WindowProof? = null
+    private var windowCheckReason = "仅窗口事件校验（可选窗口服务未连接）"
+
+    // Query current focus, not the last event and never use OCR as an identity proof.
+    internal fun refreshNavigationForeground(): Boolean {
+        val expected = navigationTarget ?: return false
+        val checker = WindowIdentityService.instance
+        if (checker != null) windowProofRequired = true
+        if (!windowProofRequired) return navigationForeground
+        val check = checker?.inspect(expected) ?: WindowCheck(null, "可选窗口校验服务已断开")
+        val confirmed = check.proof != null
+        if (windowProof != check.proof || confirmed != navigationForeground) {
+            navigationEpoch = SystemClock.elapsedRealtime()
+        }
+        windowProof = check.proof
+        navigationForeground = confirmed
+        windowCheckReason = check.reason
+        return confirmed
+    }
+
+    internal fun verifyProjectArea(epoch: Long, x1: Float, y1: Float, x2: Float = x1, y2: Float = y1): Boolean {
+        if (!refreshNavigationForeground() || navigationEpoch != epoch) return false
+        if (!windowProofRequired) return true
+        val area = WindowRect(kotlin.math.floor(minOf(x1,x2)).toInt(), kotlin.math.floor(minOf(y1,y2)).toInt(),
+            kotlin.math.floor(maxOf(x1,x2)).toInt()+1, kotlin.math.floor(maxOf(y1,y2)).toInt()+1)
+        val ok = windowProof?.allows(area) == true
+        if (!ok) windowCheckReason = "目标落点或滑动区域被遮挡，或不在已确认应用内"
+        return ok
+    }
 
     /** Package metadata only; never read nodes, window contents, or event text. */
     internal fun foregroundDiagnostic(desktop: Boolean): String {
@@ -30,7 +60,8 @@ class TouchAccessibilityService : AccessibilityService() {
         val target = lastTargetEventAt?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) / 1000L }
         return "预期包：${expected ?: "尚未确定"}；最近窗口事件包：${lastWindowPackage ?: "未知"}；" +
             "前一个窗口事件包：${previousWindowPackage ?: "未知"}；" +
-            "最近目标事件：${target?.let { "${it}秒前" } ?: "尚未收到"}"
+            "最近目标事件：${target?.let { "${it}秒前" } ?: "尚未收到"}" +
+            (if (desktop) "" else "；窗口校验：$windowCheckReason")
     }
     @Volatile internal var navigationForeground = false
         private set
@@ -41,6 +72,9 @@ class TouchAccessibilityService : AccessibilityService() {
         if (scope != CrossScope.OWN || pkg == packageName || pkg == homePackage ||
             pkg == CrossTargets.A || pkg == CrossTargets.B || pkg.isBlank()) return false
         navigationTarget = pkg
+        windowProof = null
+        windowProofRequired = WindowIdentityService.instance != null
+        windowCheckReason = if (windowProofRequired) "等待焦点窗口核验" else "仅窗口事件校验（可选窗口服务未连接）"
         lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
@@ -50,6 +84,9 @@ class TouchAccessibilityService : AccessibilityService() {
     internal fun switchNavigationTargetAtHome(pkg: String, epoch: Long): Boolean {
         if (scope != CrossScope.HOME || scopeChangedAt != epoch || pkg != "com.tencent.mm") return false
         navigationTarget = pkg
+        windowProof = null
+        windowProofRequired = windowProofRequired || WindowIdentityService.instance != null
+        windowCheckReason = if (windowProofRequired) "等待焦点窗口核验" else "仅窗口事件校验（可选窗口服务未连接）"
         lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
@@ -58,6 +95,9 @@ class TouchAccessibilityService : AccessibilityService() {
 
     internal fun clearNavigationTarget() {
         navigationTarget = null
+        windowProofRequired = false
+        windowProof = null
+        windowCheckReason = "尚未启动项目"
         lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
@@ -108,7 +148,15 @@ class TouchAccessibilityService : AccessibilityService() {
         }
         val isTarget = navigationTarget != null && pkg == navigationTarget
         if (isTarget) lastTargetEventAt = SystemClock.elapsedRealtime()
-        if (isTarget != navigationForeground) {
+        if (navigationTarget != null && (windowProofRequired || WindowIdentityService.instance != null)) {
+            // Invalidate old OCR proof upon a window transition, then inspect fresh state.
+            windowProofRequired = true
+            if (navigationForeground && pkg != navigationTarget) {
+                navigationForeground = false
+                windowProof = null
+                navigationEpoch = SystemClock.elapsedRealtime()
+            }
+        } else if (isTarget != navigationForeground) {
             navigationForeground = isTarget
             navigationEpoch = SystemClock.elapsedRealtime()
         }
@@ -131,17 +179,17 @@ class TouchAccessibilityService : AccessibilityService() {
     }
 
     internal fun projectGesture(x: Float, y: Float, epoch: Long, hold: Boolean, callback: (Boolean) -> Unit) {
-        if (!navigationForeground || navigationEpoch != epoch) { callback(false); return }
+        if (!verifyProjectArea(epoch,x,y)) { callback(false); return }
         if (hold) longPress(x, y, callback) else tap(x, y, callback)
     }
 
     internal fun projectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, epoch: Long, callback: (Boolean) -> Unit) {
-        if (!navigationForeground || navigationEpoch != epoch) { callback(false); return }
+        if (!verifyProjectArea(epoch,x1,y1,x2,y2)) { callback(false); return }
         swipe(x1, y1, x2, y2, callback)
     }
 
     internal fun projectReturnHome(epoch: Long): Boolean {
-        if (!executionEnabled || !navigationForeground || navigationEpoch != epoch) return false
+        if (!executionEnabled || !refreshNavigationForeground() || navigationEpoch != epoch) return false
         return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
     }
 
