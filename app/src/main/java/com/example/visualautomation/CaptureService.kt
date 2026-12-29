@@ -68,6 +68,7 @@ class CaptureService : Service() {
     private var density = 0
     private var generation = 0
     private var localDemoStartedAt = 0L
+    private var crossRunner: CrossAppRunner? = null
     private var destroyed = false
     private var ocrBusy = false
     private var monitoring = false
@@ -270,6 +271,26 @@ class CaptureService : Service() {
         }
     }
 
+    internal fun startCrossAppTest(): Boolean {
+        if (crossRunner?.running == true || TouchAccessibilityService.instance == null ||
+            !CrossTargets.installedAndTrusted(this, CrossTargets.A) ||
+            !CrossTargets.installedAndTrusted(this, CrossTargets.B)) return false
+        val ticket = beginLocalDemo() ?: return false
+        crossRunner?.dispose()
+        val runner = CrossAppRunner(this, ticket)
+        crossRunner = runner
+        runner.start()
+        return true
+    }
+
+    internal fun crossStatus(ticket: Int, message: String) {
+        if (isLocalDemoActive(ticket)) updateStatus(message)
+    }
+
+    internal fun crossLaunchFailed() {
+        crossRunner?.stop("无法启动独立测试应用", true)
+    }
+
     fun captureOnce(delayMs: Long = 5000) {
         if (!ready || severe || paused) return
         monitoring = false
@@ -385,6 +406,8 @@ class CaptureService : Service() {
     private fun runningNotification(): Notification = Notification.Builder(this, "capture")
         .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("视觉自动化")
         .setContentText(lastStatus).setContentIntent(openIntent()).setOngoing(true)
+        .addAction(Notification.Action.Builder(null, "暂停手势", PendingIntent.getBroadcast(this, 3,
+            Intent(ACTION_PAUSE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
         .addAction(Notification.Action.Builder(null, "停止采集", PendingIntent.getService(this, 2,
             Intent(this, CaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()).build()
@@ -393,6 +416,7 @@ class CaptureService : Service() {
         if (projection != null) try { getSystemService(NotificationManager::class.java).notify(100, runningNotification()) } catch (_: Exception) {}
     }
     override fun onDestroy() {
+        crossRunner?.dispose(); crossRunner = null
         destroyed = true; ++generation; monitoring = false; paused = true
         TouchAccessibilityService.executionEnabled = false
         try { unregisterReceiver(receiver) } catch (_: Exception) {}

@@ -33,15 +33,18 @@ jobs:
           ls "$ANDROID_HOME"
 
       - name: Test offline recognition rules
-        run: gradle --no-daemon testDebugUnitTest --stacktrace
+        run: gradle --no-daemon :app:testDebugUnitTest --stacktrace
 
       - name: Build APK
-        run: gradle --no-daemon assembleDebug --stacktrace --info
+        run: gradle --no-daemon :app:assembleDebug :fixture:assembleAlphaDebug :fixture:assembleBetaDebug --stacktrace --info
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: VisualAutomation-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            fixture/build/outputs/apk/alpha/debug/fixture-alpha-debug.apk
+            fixture/build/outputs/apk/beta/debug/fixture-beta-debug.apk
           if-no-files-found: error
           retention-days: 7

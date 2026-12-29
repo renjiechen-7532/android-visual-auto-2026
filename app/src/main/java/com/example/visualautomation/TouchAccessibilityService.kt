@@ -3,18 +3,29 @@ package com.example.visualautomation
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.view.accessibility.AccessibilityEvent
 
-/** Gesture-only: never reads accessibility nodes, event contents, or window trees. */
+/** Gesture-only: never reads controls or window trees. Package scope is used only as a safety interlock. */
 class TouchAccessibilityService : AccessibilityService() {
     companion object {
         @Volatile var instance: TouchAccessibilityService? = null
         @Volatile var executionEnabled = false
     }
+    @Volatile internal var scope = CrossScope.UNKNOWN
+        private set
+    private var homePackage: String? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         executionEnabled = false
+        scope = CrossScope.UNKNOWN
+        homePackage = try {
+            packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        } catch (_: Exception) { null }
     }
     private fun dispatch(path: Path, duration: Long, callback: (Boolean) -> Unit) {
         if (!executionEnabled) { callback(false); return }
@@ -35,10 +46,29 @@ class TouchAccessibilityService : AccessibilityService() {
         dispatch(Path().apply { moveTo(x, y) }, 700L, callback)
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, callback: (Boolean) -> Unit) =
         dispatch(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, 380L, callback)
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) { }
-    override fun onInterrupt() { executionEnabled = false }
+    // Only package identity, not event text, source, nodes, or window content.
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val e = event ?: return
+        if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = e.packageName?.toString() ?: return
+        scope = when (pkg) {
+            packageName -> CrossScope.OWN
+            CrossTargets.A -> CrossScope.ALPHA
+            CrossTargets.B -> CrossScope.BETA
+            homePackage -> CrossScope.HOME
+            else -> CrossScope.OTHER
+        }
+    }
+
+    internal fun testReturnHome(): Boolean {
+        if (!executionEnabled || scope != CrossScope.ALPHA ||
+            !CrossTargets.installedAndTrusted(this, CrossTargets.A)) return false
+        return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
+    }
+    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN }
     override fun onDestroy() {
         executionEnabled = false
+        scope = CrossScope.UNKNOWN
         if (instance === this) instance = null
         super.onDestroy()
     }

@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.3.0 · 离线全自动演练版")
+        body("0.4.0 · 真实跨应用测试版")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
@@ -132,6 +132,9 @@ class MainActivity : Activity() {
         }
         root.addView(preview, LinearLayout.LayoutParams(-1, -2))
         result = body("").apply { visibility = View.GONE; setTextIsSelectable(true) }
+        title("真实跨应用测试")
+        body("安装本版本配套的两个独立测试应用后，可以在后台实际跨应用执行截图识别、点击、长按、滑动和返回 Android 系统桌面。仅限同次构建签名的测试应用。")
+        button("启动真实跨 APP 测试") { startCrossAppTest() }
         title("离线全自动演练")
         body("通过模拟桌面、测试卡片、两种登记页面及本地计时，验证截图识别、实际单击、长按、滑动、页面切换和异常报警。不访问真实应用、相册、账号或广告服务。")
         button("运行两类模拟流程（2 项）") { startLocalDemo(2) }
@@ -187,7 +190,7 @@ class MainActivity : Activity() {
         gestureStatus = body("等待手势测试")
         button("执行一次模拟点击") { testGesture(false) }
         button("执行一次模拟滑动") { testGesture(true) }
-        body("当前版本没有多应用自动任务、图标模板匹配或账号操作功能。截图与识别结果保存在本机应用内；请只在获准的测试界面使用。")
+        body("自动跨屏动作仅限同签名的独立测试应用；尚未接入其他目标应用。截图与识别结果保存在本机应用内；请只在获准的测试界面使用。")
         setContentView(scroll)
         firstGuide = !getPreferences(MODE_PRIVATE).getBoolean("permission_guide_021", false)
     }
@@ -222,7 +225,7 @@ class MainActivity : Activity() {
             1 -> {
                 if (touchEnabledInSettings()) { showPermissionGuide(2); return }
                 showStep("权限设置 2/4 · 无障碍手势",
-                    "请在系统无障碍设置中进入已安装的服务（或已下载的应用），找到「视觉自动化手势服务」（也可能显示为「视觉自动化」），开启并确认后返回本应用。此服务只用于用户触发的手势测试，不读取其他应用控件。",
+                    "请在系统无障碍设置中进入已安装的服务（或已下载的应用），找到「视觉自动化手势服务」（也可能显示为「视觉自动化」），开启并确认后返回本应用。此服务用于用户触发的手势与跨应用测试，不读取其他应用控件；只用前台测试应用身份作安全检查。",
                     "打开无障碍设置", { openAccessibilitySettings(true) },
                     "稍后开启", { showPermissionGuide(2) })
             }
@@ -352,6 +355,20 @@ class MainActivity : Activity() {
         val s = CaptureService.instance
         if (s == null || !s.ready) { toast("请先开启屏幕截图授权"); return null }
         return s
+    }
+    private fun startCrossAppTest() {
+        val s = service() ?: return
+        if (s.paused) { toast("请先人工确认恢复"); return }
+        if (TouchAccessibilityService.instance == null) {
+            toast("请开启无障碍手势服务"); return
+        }
+        if (!CrossTargets.installedAndTrusted(this, CrossTargets.A) ||
+            !CrossTargets.installedAndTrusted(this, CrossTargets.B)) {
+            toast("请安装本次构建配套的跨屏测试甲、跨屏测试乙两个应用（签名须一致）"); return
+        }
+        if (!s.startCrossAppTest()) { toast("无法启动测试，请检查截图服务和运行状态"); return }
+        try { startActivity(CrossTargets.launchAlpha()) }
+        catch (_: Exception) { s.crossLaunchFailed(); toast("无法打开测试甲") }
     }
     private fun startLocalDemo(count: Int) {
         val s = service() ?: return

@@ -17,4 +17,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "VisualAutomationStarter"
 
-include(":app")
+include(":app", ":fixture")
