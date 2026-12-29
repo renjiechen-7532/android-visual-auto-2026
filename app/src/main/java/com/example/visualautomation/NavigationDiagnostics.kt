@@ -24,6 +24,7 @@ internal object NavigationTiming {
     const val AFTER_ACTION_MS = 2500L
     const val SAVE_OBSERVE_MS = 500L
     const val SAVE_SAMPLE_MS = 350L
+    const val FOREGROUND_RECOVERY_MS = 12000L
     fun graceMs(stage: String): Long = when (stage) {
         "LIST", "OPENING", "SCANNER", "MINI_HOME", "MINI_LEVELS", "MINI_PROFILE" -> 10000L
         "DETAIL" -> 8000L
@@ -31,6 +32,17 @@ internal object NavigationTiming {
         else -> 5000L
     }
     fun settling(stage: String, elapsedMs: Long): Boolean = elapsedMs < graceMs(stage)
+}
+/** A window event may be temporary, but only an independently confirmed target can re-arm the gate. */
+internal enum class ForegroundDecision { READY, WAIT_WITHOUT_GESTURE, TIMED_OUT }
+internal class ForegroundRecovery(private val waitMs: Long = NavigationTiming.FOREGROUND_RECOVERY_MS) {
+    private var lostAt: Long? = null
+    fun reset() { lostAt = null }
+    fun evaluate(confirmed: Boolean, now: Long): ForegroundDecision {
+        if (confirmed) { reset(); return ForegroundDecision.READY }
+        val start = lostAt ?: now.also { lostAt = it }
+        return if (now - start >= waitMs) ForegroundDecision.TIMED_OUT else ForegroundDecision.WAIT_WITHOUT_GESTURE
+    }
 }
 internal data class FailureContext(
     val stage: String,
@@ -58,7 +70,7 @@ internal object DiagnosticReport {
         appendLine("实际结果：${context.observed}")
         appendLine("失败原因：$reason")
         appendLine("复核情况：${context.attempts}")
-        appendLine("处理建议：" + if (severe) "检查对应页面及下方识别证据；确认后回到主界面恢复待机，再重新开始。若需调整识别，请复制本报告发给开发者。"
+        appendLine("处理建议：" + if (severe) "检查对应页面及下方识别证据；确认后返回主界面点「恢复待机」。普通异常保留服务，无需重新授权。只有系统实际关闭服务时才需重新授权。若需调整识别，请复制本报告。"
             else "程序仅重新识别，不会在目标未确认时点击；同一次异常不重复响铃。")
         appendLine()
         appendLine("识别证据（当时的文字或安全摘要）：")

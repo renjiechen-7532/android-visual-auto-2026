@@ -21,6 +21,15 @@ class NavigationDiagnosticsTest {
         assertFalse(NavigationTiming.settling("SAVE_DIALOG", 3000L))
         assertEquals(500L, NavigationTiming.SAVE_OBSERVE_MS)
     }
+    @Test fun foregroundRecoveryWaitsButNeverTreatsOtherWindowAsReady() {
+        val gate = ForegroundRecovery(12000L)
+        assertEquals(ForegroundDecision.READY, gate.evaluate(true, 1000L))
+        assertEquals(ForegroundDecision.WAIT_WITHOUT_GESTURE, gate.evaluate(false, 2000L))
+        assertEquals(ForegroundDecision.WAIT_WITHOUT_GESTURE, gate.evaluate(false, 13999L))
+        assertEquals(ForegroundDecision.TIMED_OUT, gate.evaluate(false, 14000L))
+        assertEquals(ForegroundDecision.READY, gate.evaluate(true, 15000L))
+        assertEquals(ForegroundDecision.WAIT_WITHOUT_GESTURE, gate.evaluate(false, 16000L))
+    }
     @Test fun ringsOnlyOncePerIncident() {
         val alarm = AlarmEpisode()
         assertTrue(alarm.register())

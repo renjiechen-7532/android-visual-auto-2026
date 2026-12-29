@@ -20,6 +20,18 @@ class TouchAccessibilityService : AccessibilityService() {
         private set
     private var homePackage: String? = null
     private var navigationTarget: String? = null
+    private var lastWindowPackage: String? = null
+    private var previousWindowPackage: String? = null
+    private var lastTargetEventAt: Long? = null
+
+    /** Package metadata only; never read nodes, window contents, or event text. */
+    internal fun foregroundDiagnostic(desktop: Boolean): String {
+        val expected = if (desktop) homePackage else navigationTarget
+        val target = lastTargetEventAt?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) / 1000L }
+        return "预期包：${expected ?: "尚未确定"}；最近窗口事件包：${lastWindowPackage ?: "未知"}；" +
+            "前一个窗口事件包：${previousWindowPackage ?: "未知"}；" +
+            "最近目标事件：${target?.let { "${it}秒前" } ?: "尚未收到"}"
+    }
     @Volatile internal var navigationForeground = false
         private set
     @Volatile internal var navigationEpoch = 0L
@@ -29,6 +41,7 @@ class TouchAccessibilityService : AccessibilityService() {
         if (scope != CrossScope.OWN || pkg == packageName || pkg == homePackage ||
             pkg == CrossTargets.A || pkg == CrossTargets.B || pkg.isBlank()) return false
         navigationTarget = pkg
+        lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
         return true
@@ -37,6 +50,7 @@ class TouchAccessibilityService : AccessibilityService() {
     internal fun switchNavigationTargetAtHome(pkg: String, epoch: Long): Boolean {
         if (scope != CrossScope.HOME || scopeChangedAt != epoch || pkg != "com.tencent.mm") return false
         navigationTarget = pkg
+        lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
         return true
@@ -44,6 +58,7 @@ class TouchAccessibilityService : AccessibilityService() {
 
     internal fun clearNavigationTarget() {
         navigationTarget = null
+        lastTargetEventAt = null
         navigationForeground = false
         navigationEpoch = SystemClock.elapsedRealtime()
     }
@@ -55,6 +70,7 @@ class TouchAccessibilityService : AccessibilityService() {
         instance = this
         executionEnabled = false
         scope = CrossScope.UNKNOWN
+        lastWindowPackage = null; previousWindowPackage = null
         scopeChangedAt = SystemClock.elapsedRealtime()
         clearNavigationTarget()
         homePackage = try {
@@ -86,7 +102,12 @@ class TouchAccessibilityService : AccessibilityService() {
         val e = event ?: return
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = e.packageName?.toString() ?: return
+        if (lastWindowPackage != pkg) {
+            previousWindowPackage = lastWindowPackage
+            lastWindowPackage = pkg
+        }
         val isTarget = navigationTarget != null && pkg == navigationTarget
+        if (isTarget) lastTargetEventAt = SystemClock.elapsedRealtime()
         if (isTarget != navigationForeground) {
             navigationForeground = isTarget
             navigationEpoch = SystemClock.elapsedRealtime()
@@ -129,7 +150,7 @@ class TouchAccessibilityService : AccessibilityService() {
             !CrossTargets.installedAndTrusted(this, CrossTargets.A)) return false
         return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
     }
-    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; scopeChangedAt = SystemClock.elapsedRealtime(); clearNavigationTarget() }
+    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; lastWindowPackage = null; scopeChangedAt = SystemClock.elapsedRealtime(); clearNavigationTarget() }
     override fun onDestroy() {
         executionEnabled = false
         scope = CrossScope.UNKNOWN

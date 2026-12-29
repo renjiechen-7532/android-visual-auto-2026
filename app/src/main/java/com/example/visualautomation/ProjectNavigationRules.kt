@@ -48,6 +48,13 @@ internal object ProjectNavigationRules {
         val t = DesktopNameRules.normalized(s)
         return listOf("免责声明", "第三方", "广告服务", "隐私", "财产安全", "请仔细阅读").any { t.contains(it) }
     }
+    /** Only this known badge may have a spurious surrounding bracket. Never match substrings. */
+    fun actionLabelMatches(expected: String, observed: String): Boolean {
+        val key = DesktopNameRules.normalized(expected)
+        val value = DesktopNameRules.normalized(observed)
+        if (key == "进行中") return value.trim { it in "()（）[]【】〔〕「」﹙﹚" } == key
+        return value == key
+    }
     fun identify(lines: List<String>, elements: List<String> = emptyList()): ProjectPage {
         val normalized = (lines + elements).map(DesktopNameRules::normalized)
         val text = joined(lines)
@@ -61,7 +68,7 @@ internal object ProjectNavigationRules {
         if (contains("保存成功")) return ProjectPage.SAVED
         if (contains("是否保存图片") && exact("确认")) return ProjectPage.SAVE_DIALOG
         if (exact("二维码") && lines.any(::isCodeHint)) return ProjectPage.DETAIL
-        if (contains("推荐项目") && exact("进行中")) return ProjectPage.LIST
+        if (contains("推荐项目") && normalized.any { actionLabelMatches("进行中", it) }) return ProjectPage.LIST
         return ProjectPage.UNKNOWN
     }
 
@@ -72,5 +79,5 @@ internal object ProjectNavigationRules {
     }
 
     fun exactIndex(title: String, lines: List<String>): Int? =
-        DesktopNameRules.uniqueIndex(title, lines)
+        lines.indices.filter { actionLabelMatches(title, lines[it]) }.singleOrNull()
 }

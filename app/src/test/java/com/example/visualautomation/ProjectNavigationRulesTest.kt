@@ -14,6 +14,16 @@ class ProjectNavigationRulesTest {
         assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("推荐项目", "锁定")))
     }
 
+    @Test fun incidentalBracketOnStatusBadgeIsToleratedWithoutSubstringMatching() {
+        val header = listOf("推荐项目", "畅游时代", "屏幕共享中")
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(header + "(进行中"))
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(header + "（进行中）"))
+        assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(header + "不在进行中"))
+        assertTrue(ProjectNavigationRules.actionLabelMatches("进行中", "(进行中"))
+        assertFalse(ProjectNavigationRules.actionLabelMatches("进行中", "进行中的项目"))
+        assertFalse(ProjectNavigationRules.actionLabelMatches("确认", "(确认"))
+        assertNull(ProjectNavigationRules.exactIndex("进行中", listOf("(进行中", "进行中")))
+    }
     @Test fun actionContextIsNecessary() {
         assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("确认", "取消")))
         assertEquals(ProjectPage.SAVE_DIALOG, ProjectNavigationRules.identify(listOf("是否保存图片", "确认")))

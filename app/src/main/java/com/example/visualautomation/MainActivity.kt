@@ -59,8 +59,8 @@ class MainActivity : Activity() {
             info.text = "无障碍：" + (if (touch) "已连接（仅手势）" else if (touchEnabledInSettings()) "已开启，连接中" else "未开启") +
                 "  |  已接收帧：" + (s?.frameCount ?: 0) +
                 "\n通知：" + (if (notificationsEnabled()) "已允许" else "未允许") +
-                "  |  截图：" + (if (s?.ready == true) "已授权" else "未授权") +
-                "\n运行状态：" + (if (s == null) "未运行" else if (s.paused) "暂停" else if (s.ready) "运行中" else "启动中")
+                "  |  截图：" + (if (s?.ready == true) "已授权（连接中）" else "采集未连接") +
+                "\n运行状态：" + (if (s == null) "未运行" else if (s.paused) "暂停手势" else if (s.ready) "运行中" else "启动中")
             if (showingPreview) {
                 val current = CaptureService.latestPreview
                 if (shown !== current) {
@@ -98,11 +98,12 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.1 · OCR 动态扫码导航与诊断")
+        body("0.8.2 · OCR 动态扫码导航与诊断")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
-        body("页面过渡先静默等待，目标明确即可继续。同一异常只响一次。可查看、复制诊断报告。")
+        button("我已确认异常，恢复待机") { service()?.resume() }
+        body("普通报警只响一次、暂停手势，保留截图和无障碍服务。返回这里恢复待机；系统实际关闭服务时才需重新授权。")
         title("权限与采集")
         button("一键检查并申请权限") { showPermissionGuide(0) }
         button("开启通知权限") { openNotificationPermission(false) }
@@ -195,7 +196,6 @@ class MainActivity : Activity() {
             toast("请立即切换到测试页面")
         }
         button("暂停") { CaptureService.instance?.pause(); TouchAccessibilityService.executionEnabled = false }
-        button("我已确认异常，恢复待机") { service()?.resume() }
         button("触发一次测试报警") { service()?.demoAlarm() }
         button("停止截图服务") {
             TouchAccessibilityService.executionEnabled = false
@@ -257,7 +257,7 @@ class MainActivity : Activity() {
             0 -> {
                 if (notificationsEnabled()) { showPermissionGuide(1); return }
                 showStep("权限设置 1/4 · 通知",
-                    "通知用于显示截图运行状态和 OCR 异常报警。你可在系统弹窗中允许或拒绝。拒绝后可能收不到系统报警通知。",
+                    "通知用于显示截图运行状态。你可在系统弹窗中允许或拒绝。报警声音和本地诊断独立于弹出通知。",
                     "申请通知", { openNotificationPermission(true) },
                     "暂不允许", { showPermissionGuide(1) })
             }

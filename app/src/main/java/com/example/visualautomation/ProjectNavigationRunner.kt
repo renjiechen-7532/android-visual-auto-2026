@@ -37,6 +37,7 @@ internal class ProjectNavigationRunner(
     private var lastFrameState = ""
     private var lastFailure = ""
     private var lastInspectedStamp = -1L
+    private val foregroundRecovery = ForegroundRecovery()
     private val scanWechat = DesktopNameRules.normalized(nameB) == "扫一扫"
     private var reference: DoubleArray? = null
     private var gridTop: Int? = null
@@ -56,6 +57,7 @@ internal class ProjectNavigationRunner(
 
     private fun move(next: Stage, prior: ProjectPage? = null) {
         stage = next; previous = prior; failures = 0
+        foregroundRecovery.reset()
         changedAt = SystemClock.elapsedRealtime()
         deadline = changedAt + (if (allowsStartupWait(next)) 35000L else 18000L)
         observed = "正在等待动作后的新截图"
@@ -103,7 +105,9 @@ internal class ProjectNavigationRunner(
     }
     private fun failureContext(): FailureContext = FailureContext(
         stageLabel(), expectedTarget(), observed + (if (lastFrameState.isBlank()) "" else "；$lastFrameState"),
-        "最近动作：$lastAction\n" + evidence,
+        "最近动作：$lastAction\n" +
+            (TouchAccessibilityService.instance?.foregroundDiagnostic(stage == Stage.HOME_A || stage == Stage.HOME_B) ?: "无障碍手势服务未连接") +
+            "\n最近识别失败：${lastFailure.ifBlank { "无" }}\n\n上一次有效 OCR（可能不是当前页面）：\n" + evidence,
         if (failures == 0) "等待页面稳定或直接暂停；未发送未经确认的手势" else "第 ${failures.coerceAtMost(3)} 次识别失败；最多复核 2 次"
     )
     internal fun secondaryStage(): Boolean = stage in setOf(Stage.SCANNER, Stage.ALBUM, Stage.MINI_HOME,
@@ -126,6 +130,7 @@ internal class ProjectNavigationRunner(
         }
         if (now >= deadline) {
             val reason = when {
+                lastFrameState.startsWith("前台校验") -> "等待前台校验恢复超时：$lastFrameState"
                 lastTransient != null -> "${lastTransient!!.label}未在 35 秒等待上限内自行退出，请人工处理"
                 lastFailure.isNotBlank() -> "等待当前目标超时：$lastFailure"
                 lastFrameState.isNotBlank() -> "等待新截图超时：$lastFrameState"
@@ -134,19 +139,23 @@ internal class ProjectNavigationRunner(
             stop(reason, true); return
         }
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
-        if (desktop && touch.scope != CrossScope.HOME) {
-            observed = "前台不是系统桌面（${touch.scope.name}）"
-            if (!NavigationTiming.settling(stage.name, now-changedAt) && !touch.navigationForeground && touch.scope != CrossScope.OWN)
-                stop("未处于系统桌面，拒绝手势", true)
-            else schedule()
-            return
-        }
-        if (!desktop && !touch.navigationForeground) {
-            observed = "前台不属于已选应用（${touch.scope.name}）"
-            if (!NavigationTiming.settling(stage.name, now-changedAt) && touch.scope != CrossScope.HOME)
-                stop("未进入已选应用或已离开该应用，拒绝手势", true)
-            else schedule()
-            return
+        val scopeConfirmed = if (desktop) touch.scope == CrossScope.HOME else touch.navigationForeground
+        when (foregroundRecovery.evaluate(scopeConfirmed, now)) {
+            ForegroundDecision.READY -> Unit
+            ForegroundDecision.WAIT_WITHOUT_GESTURE -> {
+                TouchAccessibilityService.executionEnabled = false
+                observed = if (desktop) "系统桌面尚未确认" else "当前前台暂未确认属于已选应用（${touch.scope.name}）"
+                lastFrameState = "前台校验等待中；" + touch.foregroundDiagnostic(desktop)
+                service.crossStatus(ticket, "等待目标窗口恢复；不点击、不报警")
+                schedule()
+                return
+            }
+            ForegroundDecision.TIMED_OUT -> {
+                observed = if (desktop) "系统桌面仍无法确认" else "当前前台仍无法确认属于已选应用（${touch.scope.name}）"
+                lastFrameState = "前台校验未恢复；" + touch.foregroundDiagnostic(desktop)
+                stop("目标窗口持续未确认，已停止手势；请检查前台包名和上一次 OCR", true)
+                return
+            }
         }
         val epoch = if (desktop) touch.scopeChangedAt else touch.navigationEpoch
         val frameStamp = service.projectFrameStamp()
@@ -159,8 +168,16 @@ internal class ProjectNavigationRunner(
         recognizer.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener { result ->
                 try {
-                    if (!alive() || !sameScope(desktop, epoch)) {
-                        if (running) stop("识别期间切换了窗口，取消操作", true)
+                    if (!alive()) {
+                        if (running) stop("截图或手势服务不可用", true)
+                        return@addOnSuccessListener
+                    }
+                    if (!sameScope(desktop, epoch)) {
+                        // Discard the old OCR result. Wait for a fresh, package-confirmed frame.
+                        TouchAccessibilityService.executionEnabled = false
+                        lastFrameState = "前台校验变化，旧截图识别结果已丢弃"
+                        service.crossStatus(ticket, "等待窗口稳定，重新采集")
+                        schedule()
                         return@addOnSuccessListener
                     }
                     // Album images and account numbers are not persisted as debug screenshots.
@@ -228,6 +245,7 @@ internal class ProjectNavigationRunner(
                 observed = "OCR 引擎未返回有效结果"
                 evidence = "识别引擎错误：" + error.javaClass.simpleName
                 if (alive() && sameScope(desktop, epoch)) retry("OCR 引擎识别失败：" + error.javaClass.simpleName)
+                else if (alive()) schedule()
                 else if (running) stop("截图或窗口不可用", true)
             }
     }
@@ -263,10 +281,17 @@ internal class ProjectNavigationRunner(
         when (stage) {
             Stage.LIST -> {
                 if (page != ProjectPage.LIST) { unknownOrUnexpected(page, "预期推荐项目列表"); return }
-                val project = exactBox("进行中", lines)
+                val candidates = exactBoxes("进行中", lines)
+                val project = candidates.singleOrNull()
                 val header = exactBox("推荐项目", lines)
+                observed += "；进行中候选 ${candidates.size} 个；推荐项目标题" + if (header != null) "已识别" else "未唯一定位"
                 if (project == null || header == null || project.top <= header.bottom) {
-                    retry("当前项目状态未能唯一定位"); return
+                    retry(when {
+                        candidates.isEmpty() -> "没有识别到进行中标签"
+                        candidates.size > 1 -> "进行中标签有多个候选"
+                        header == null -> "推荐项目标题未唯一定位"
+                        else -> "进行中标签不在推荐项目标题下方"
+                    }); return
                 }
                 gesture(project, w, h, false, epoch, false, Stage.OPENING, ProjectPage.LIST)
             }
@@ -318,10 +343,9 @@ internal class ProjectNavigationRunner(
     private fun exactBox(text: String, lines: List<Text.Line>): Rect? = exactBoxes(text, lines).singleOrNull()
 
     private fun exactBoxes(text: String, lines: List<Text.Line>): List<Rect> {
-        val key = DesktopNameRules.normalized(text)
         val candidates = lines.flatMap { line ->
-            if (DesktopNameRules.normalized(line.text) == key) listOfNotNull(line.boundingBox)
-            else line.elements.filter { DesktopNameRules.normalized(it.text) == key }.mapNotNull { it.boundingBox }
+            if (ProjectNavigationRules.actionLabelMatches(text, line.text)) listOfNotNull(line.boundingBox)
+            else line.elements.filter { ProjectNavigationRules.actionLabelMatches(text, it.text) }.mapNotNull { it.boundingBox }
         }
         return candidates.distinct()
     }
@@ -634,7 +658,7 @@ internal class ProjectNavigationRunner(
             return
         }
         if (++failures >= 3) { stop(message + "；连续三次失败", true); return }
-        service.projectRetry(ticket, message, failureContext(), secondaryStage())
+        service.crossStatus(ticket, "静默复核 ${failures}/2：$message（未点击）")
         schedule(2300L)
     }
 

@@ -28,8 +28,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.os.VibrationEffect
-import android.os.Vibrator
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import com.google.mlkit.vision.common.InputImage
@@ -77,6 +75,7 @@ class CaptureService : Service() {
     private var desktopRunner: DesktopOpenRunner? = null
     private var projectRunner: ProjectNavigationRunner? = null
     private var destroyed = false
+    private var projectionRevoked = false
     private var ocrBusy = false
     private var monitoring = false
     private var expected = ""
@@ -86,7 +85,7 @@ class CaptureService : Service() {
         private set
     var frameCount = 0L
         private set
-    val ready get() = display != null && !destroyed
+    val ready get() = display != null && !destroyed && !projectionRevoked
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, i: Intent?) {
@@ -102,7 +101,8 @@ class CaptureService : Service() {
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
             if (!destroyed) {
-                alarm("系统已停止屏幕采集，请重新授权", true, frame)
+                projectionRevoked = true
+                alarm("Android 系统已停止屏幕采集，请重新授权", true, frame)
                 stopSelf()
             }
         }
@@ -118,10 +118,8 @@ class CaptureService : Service() {
         instance = this
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("capture", "运行状态", NotificationManager.IMPORTANCE_LOW))
-        val alert = NotificationChannel("alerts_diagnostics_v1", "识别异常与原因", NotificationManager.IMPORTANCE_HIGH)
-        alert.setSound(null, null)
-        alert.enableVibration(false)
-        manager.createNotificationChannel(alert)
+        // Keep the existing low-priority capture status; never post a heads-up alarm window.
+        manager.cancel(101)
         val filter = IntentFilter().apply { addAction(ACTION_PAUSE); addAction(ACTION_RESUME); addAction(Intent.ACTION_SCREEN_OFF) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
         else {
@@ -384,10 +382,6 @@ class CaptureService : Service() {
         lastOcr = text
     }
 
-    internal fun projectRetry(ticket: Int, message: String, context: FailureContext, privateScreen: Boolean) {
-        if (isLocalDemoActive(ticket)) alarm("项目导航：" + message + "，已暂停复核", false, if (privateScreen) null else latestPreview, true, context, privateScreen)
-    }
-
     internal fun endProjectNavigation(ticket: Int, message: String, failed: Boolean, context: FailureContext, privateScreen: Boolean) {
         if (ticket != generation || destroyed) return
         TouchAccessibilityService.executionEnabled = false
@@ -484,14 +478,32 @@ class CaptureService : Service() {
         updateStatus("已暂停；无后续手势")
     }
     fun resume() {
-        if (!ready || !screenUsable()) { updateStatus("屏幕或截图服务不可用，请重新授权"); return }
+        if (!ready) { updateStatus("系统截图服务已不可用，需要重新授权"); return }
+        if (!screenUsable()) { updateStatus("请先解锁并点亮屏幕，无需重新授权截图"); return }
+        // Ordinary alarm only invalidates the old run; the system permission remains intact.
+        projectRunner?.dispose(); projectRunner = null
+        desktopRunner?.dispose(); desktopRunner = null
+        crossRunner?.dispose(); crossRunner = null
         ++generation; monitoring = false; failures = 0; paused = false; severe = false
         alarmEpisode.recover()
         projectSamplingMs = 1000L
         getSystemService(NotificationManager::class.java).cancel(101)
-        updateStatus("人工确认完成。请重新启动需要的截图或 OCR 监控")
+        updateStatus(if (TouchAccessibilityService.instance != null)
+            "已恢复待机；截图和无障碍连接已保留，直接重新开始即可"
+            else "已恢复待机；截图连接已保留，无障碍服务暂未连接，请先查看系统状态")
     }
     fun demoAlarm() = alarm("测试异常：已立即暂停，等待人工确认", true, frame)
+    private fun accessibilitySettingState(): String {
+        return try {
+            val own = android.content.ComponentName(this, TouchAccessibilityService::class.java)
+            val manager = getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            val enabled = manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                val info = it.resolveInfo.serviceInfo
+                android.content.ComponentName(info.packageName, info.name) == own
+            }
+            if (enabled) "系统设置已开启" else "系统设置未显示已开启"
+        } catch (_: Exception) { "系统设置状态读取失败" }
+    }
     private fun alarm(reason: String, isSevere: Boolean, bitmap: Bitmap?, keepMonitor: Boolean = false,
                       diagnosis: FailureContext? = null, privateScreen: Boolean = false) {
         paused = true
@@ -507,7 +519,10 @@ class CaptureService : Service() {
             if (isSevere) "已暂停，等待人工确认" else "正在复核"
         )
         val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
-        val report = DiagnosticReport.format(time, isSevere, reason, context)
+        val permissionSnapshot = "报警时服务状态：屏幕采集 " + (if (ready) "仍连接" else "不可用") +
+            "；无障碍手势服务 " + (if (TouchAccessibilityService.instance != null) "仍连接" else "未连接") +
+            "（" + accessibilitySettingState() + "）；本次程序仅暂停手势，不主动撤销授权。"
+        val report = DiagnosticReport.format(time, isSevere, reason, context.copy(evidence = permissionSnapshot + "\n" + context.evidence))
         lastDiagnostic = report
         try { File(filesDir, "last_anomaly.txt").writeText(report) } catch (_: Exception) {}
         try {
@@ -521,23 +536,11 @@ class CaptureService : Service() {
             try {
                 val tone = ToneGenerator(AudioManager.STREAM_ALARM, 80)
                 tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
-                handler.postDelayed({ tone.release() }, 900)
-            } catch (_: Exception) {}
-            try {
-                @Suppress("DEPRECATION")
-                val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
-                vibrator.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
+                Handler(Looper.getMainLooper()).postDelayed({ tone.release() }, 900)
             } catch (_: Exception) {}
         }
-        try {
-            val detail = "步骤：" + context.stage + "\n原因：" + reason + "\n预期：" + context.expected + "\n实际：" + context.observed
-            getSystemService(NotificationManager::class.java).notify(101,
-                Notification.Builder(this, "alerts_diagnostics_v1").setSmallIcon(android.R.drawable.ic_dialog_alert)
-                    .setContentTitle(if (isSevere) "识别失败，等待人工确认" else "识别异常，正在复核")
-                    .setContentText(reason).setStyle(Notification.BigTextStyle().bigText(detail))
-                    .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
-                    .setContentIntent(diagnosticIntent()).setAutoCancel(true).build())
-        } catch (_: Exception) {}
+        // Sound only; report remains in private storage and the existing foreground status
+        // notification. Never stop the capture service or disable accessibility on an ordinary alarm.
     }
     private fun diagnosticIntent() = PendingIntent.getActivity(this, 4,
         Intent(this, MainActivity::class.java).setAction(ACTION_VIEW_DIAGNOSTIC)
@@ -547,7 +550,7 @@ class CaptureService : Service() {
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun runningNotification(): Notification = Notification.Builder(this, "capture")
         .setSmallIcon(android.R.drawable.ic_menu_view).setContentTitle("视觉自动化")
-        .setContentText(lastStatus).setContentIntent(openIntent()).setOngoing(true)
+        .setContentText(lastStatus).setContentIntent(if (lastStatus.startsWith("报警")) diagnosticIntent() else openIntent()).setOngoing(true).setOnlyAlertOnce(true)
         .addAction(Notification.Action.Builder(null, "暂停手势", PendingIntent.getBroadcast(this, 3,
             Intent(ACTION_PAUSE).setPackage(packageName), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build())
         .addAction(Notification.Action.Builder(null, "停止采集", PendingIntent.getService(this, 2,
