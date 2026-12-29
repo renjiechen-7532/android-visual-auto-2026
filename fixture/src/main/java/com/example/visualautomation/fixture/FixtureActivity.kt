@@ -22,7 +22,7 @@ import android.widget.TextView
  */
 class FixtureActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
-    private val alpha get() = packageName.endsWith(".alpha")
+    private val isAlphaFixture get() = packageName.endsWith(".alpha")
     private lateinit var root: LinearLayout
     private lateinit var titleView: TextView
     private lateinit var message: TextView
@@ -37,7 +37,7 @@ class FixtureActivity : Activity() {
         val ink = Color.rgb(25, 45, 63)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(if (alpha) Color.rgb(235, 244, 249) else Color.rgb(244, 240, 250))
+            setBackgroundColor(if (isAlphaFixture) Color.rgb(235, 244, 249) else Color.rgb(244, 240, 250))
             setPadding(dp(20), dp(32), dp(20), dp(32))
             setOnApplyWindowInsetsListener { v, insets ->
                 @Suppress("DEPRECATION")
@@ -56,7 +56,7 @@ class FixtureActivity : Activity() {
                 root.addView(this, LinearLayout.LayoutParams(-1, -2))
             }
         text("独立跨屏测试", 22f, true)
-        text(if (alpha) "应用甲 · 独立进程" else "应用乙 · 独立进程", 16f)
+        text(if (isAlphaFixture) "应用甲 · 独立进程" else "应用乙 · 独立进程", 16f)
         titleView = text("", 30f, true)
         message = text("", 18f).apply { minHeight = dp(92) }
         target = TextView(this).apply {
@@ -65,7 +65,7 @@ class FixtureActivity : Activity() {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(if (alpha) Color.rgb(31, 100, 135) else Color.rgb(94, 67, 145))
+                setColor(if (isAlphaFixture) Color.rgb(31, 100, 135) else Color.rgb(94, 67, 145))
                 cornerRadius = dp(16).toFloat()
             }
             root.addView(this, LinearLayout.LayoutParams(-1, dp(144)).apply { topMargin = dp(18) })
@@ -83,7 +83,7 @@ class FixtureActivity : Activity() {
     }
 
     private fun reset(i: Intent) {
-        if (alpha) {
+        if (isAlphaFixture) {
             if (i.getBooleanExtra("review", false)) review() else beginAlpha()
         } else beginBeta()
     }
