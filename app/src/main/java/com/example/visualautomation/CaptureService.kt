@@ -165,40 +165,71 @@ class CaptureService : Service() {
         (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealMetrics(it)
     }
 
+    private fun copyCapturedImage(im: android.media.Image, now: Long) {
+        val plane = im.planes[0]
+        val w0 = im.width
+        val h0 = im.height
+        val rowBytes = w0 * 4
+        if (plane.pixelStride != 4 || plane.rowStride < rowBytes) return
+        val packed = ByteBuffer.allocateDirect(rowBytes * h0)
+        val pixels = plane.buffer.duplicate()
+        for (y in 0 until h0) {
+            pixels.limit(plane.buffer.limit())
+            pixels.position(y * plane.rowStride)
+            pixels.limit(y * plane.rowStride + rowBytes)
+            packed.put(pixels)
+        }
+        packed.rewind()
+        val next = Bitmap.createBitmap(w0, h0, Bitmap.Config.ARGB_8888)
+        next.copyPixelsFromBuffer(packed)
+        frame?.recycle()
+        frame = next
+        frameTime = now
+    }
+
     private fun newReader(w: Int, h: Int): ImageReader {
-        return ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2).apply {
+        // Keep one pending image while still draining new frames during the launcher animation.
+        return ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 4).apply {
+            val owner = this
+            var pending: android.media.Image? = null
+            var capturedAt = 0L
+            var pendingEpoch = 0L
+            val flush = Runnable {
+                val image = pending
+                pending = null
+                if (image != null) try {
+                    image.use {
+                        val touch = TouchAccessibilityService.instance
+                        if (!destroyed && reader === owner && touch?.standaloneDesktopActive == true &&
+                            touch.standaloneDesktopEpoch == pendingEpoch && capturedAt > frameTime)
+                            copyCapturedImage(it, capturedAt)
+                    }
+                } catch (_: Exception) {
+                    if (!destroyed && reader === owner && !severe) alarm("桌面截图读取失败",true,null)
+                }
+            }
             setOnImageAvailableListener({ source ->
                 try {
                     val image = source.acquireLatestImage() ?: return@setOnImageAvailableListener
-                    image.use { im ->
-                        if (destroyed || source !== reader) return@use
-                        frameCount++
-                        val now = SystemClock.elapsedRealtime()
-                        lastImageTime = now
-                        val desktopEpoch = if (TouchAccessibilityService.instance?.standaloneDesktopActive == true)
-                            TouchAccessibilityService.instance?.standaloneDesktopEpoch ?: 0L else 0L
-                        if (now - frameTime < projectSamplingMs && frame != null && frameTime > desktopEpoch) return@use
-                        val plane = im.planes[0]
-                        val w0 = im.width
-                        val h0 = im.height
-                        val rowBytes = w0 * 4
-                        if (plane.pixelStride != 4 || plane.rowStride < rowBytes) return@use
-                        val packed = ByteBuffer.allocateDirect(rowBytes * h0)
-                        val pixels = plane.buffer.duplicate()
-                        for (y in 0 until h0) {
-                            pixels.limit(plane.buffer.limit())
-                            pixels.position(y * plane.rowStride)
-                            pixels.limit(y * plane.rowStride + rowBytes)
-                            packed.put(pixels)
+                    if (destroyed || source !== reader) { image.close(); return@setOnImageAvailableListener }
+                    frameCount++
+                    val now = SystemClock.elapsedRealtime()
+                    lastImageTime = now
+                    val touch = TouchAccessibilityService.instance
+                    if (touch?.standaloneDesktopActive == true) {
+                        val epoch = touch.standaloneDesktopEpoch
+                        if (pending == null || pendingEpoch != epoch) {
+                            handler.removeCallbacks(flush)
+                            handler.postDelayed(flush, maxOf(300L, epoch + 650L - now))
                         }
-                        packed.rewind()
-                        val next = Bitmap.createBitmap(w0, h0, Bitmap.Config.ARGB_8888)
-                        next.copyPixelsFromBuffer(packed)
-                        frame?.recycle()
-                        frame = next
-                        frameTime = now
+                        pending?.close()
+                        pending = image
+                        pendingEpoch = epoch
+                        capturedAt = now
+                    } else image.use {
+                        if (now - frameTime >= projectSamplingMs || frame == null) copyCapturedImage(it, now)
                     }
-                } catch (e: Exception) {
+                } catch (_: Exception) {
                     if (!destroyed && source === reader && !severe) alarm("截图帧读取失败", true, null)
                 }
             }, handler)

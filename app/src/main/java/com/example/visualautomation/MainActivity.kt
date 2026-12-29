@@ -99,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.8 · 项目导航与桌面窗口校验")
+        body("0.8.9 · 项目导航与桌面窗口校验")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
