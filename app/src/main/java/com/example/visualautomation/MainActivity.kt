@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.6.0 · OCR 动态项目导航")
+        body("0.7.0 · OCR 动态扫码导航")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
@@ -156,10 +156,18 @@ class MainActivity : Activity() {
         button("回桌面并打开软件 B") { saveNames(); startDesktopOpen(nameB.text.toString().trim()) }
         body("启动前请收起输入法键盘。找不到目标名称、识别重复或离开桌面，程序会停止并报警。")
         title("单次项目导航")
-        body("当前支持：打开软件 A、识别唯一进行中的项目、进入详情、保存二维码、返回桌面并打开软件 B。只进行一次导航，不进入奖励、广告或任务提交操作。")
-        button("开始项目导航（保存二维码并打开软件 B）") {
+        body("单次项目导航：保存二维码后打开软件 B。如果 B 为微信桌面扫一扫，动态识别相册中的本次二维码，再识别两种小程序导航与编号登录界面。不会操作广告、签到、答题奖励或任务提交。")
+        body("小程序编号（可选，仅本次使用；不写入设置）")
+        val number = EditText(this).apply {
+            hint = "填写你自己的数字编号（留空则停在登录界面）"
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            setSingleLine(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(24))
+            root.addView(this, LinearLayout.LayoutParams(-1, -2))
+        }
+        button("开始项目导航（扫码并进入登录）") {
             saveNames()
-            confirmProjectNavigation(nameA.text.toString().trim(), nameB.text.toString().trim())
+            confirmProjectNavigation(nameA.text.toString().trim(), nameB.text.toString().trim(), number.text.toString().trim())
         }
         title("真实跨应用测试")
         body("安装本版本配套的两个独立测试应用后，可以在后台实际跨应用执行截图识别、点击、长按、滑动和返回 Android 系统桌面。仅限同次构建签名的测试应用。")
@@ -219,7 +227,7 @@ class MainActivity : Activity() {
         gestureStatus = body("等待手势测试")
         button("执行一次模拟点击") { testGesture(false) }
         button("执行一次模拟滑动") { testGesture(true) }
-        body("自动跨屏动作仅限同签名的独立测试应用；尚未接入其他目标应用。截图与识别结果保存在本机应用内；请只在获准的测试界面使用。")
+        body("跨应用导航只在选定前台范围内进行。识别截图在本机处理，例外报警图存应用私有目录；不要用于未经授权的场景。")
         setContentView(scroll)
         firstGuide = !getPreferences(MODE_PRIVATE).getBoolean("permission_guide_021", false)
     }
@@ -385,16 +393,19 @@ class MainActivity : Activity() {
         if (s == null || !s.ready) { toast("请先开启屏幕截图授权"); return null }
         return s
     }
-    private fun confirmProjectNavigation(a: String, b: String) {
+    private fun confirmProjectNavigation(a: String, b: String, number: String) {
         if (!DesktopNameRules.valid(a) || !DesktopNameRules.valid(b) ||
             DesktopNameRules.normalized(a) == DesktopNameRules.normalized(b)) {
             toast("请先填写不同的两个桌面名称"); return
         }
+        if(number.isNotEmpty() && !number.matches(Regex("[0-9]{1,24}"))){
+            toast("请输入正确的纯数字编号或留空");return
+        }
         AlertDialog.Builder(this)
             .setTitle("开始一次项目导航")
-            .setMessage("程序仅打开当前一个进行中的项目、保存二维码，再打开软件 B。你已阅读此前的第三方服务与隐私财产安全免责声明，并同意在识别到该提示时点击我已知晓。出现其他提示、奖励或安全操作时停止；不会签到、答题、观看奖励广告或提交任务。")
+            .setMessage("程序仅打开当前项目、保存二维码并打开软件 B。若 B 是微信扫一扫，则尝试匹配相册二维码、进入已知小程序的编号登录；填写编号时，你同意本次将该编号复制到系统剪贴板并在核验后确认。你已阅读此前的第三方服务与隐私财产安全免责声明并同意点我已知晓。未知或安全提示会暂停；不会签到、答题、操作广告或提交任务。")
             .setPositiveButton("我已阅读，开始导航") { _, _ ->
-                handler.postDelayed({ launchProjectNavigation(a, b) }, 350L)
+                handler.postDelayed({ launchProjectNavigation(a, b, number) }, 350L)
             }
             .setNegativeButton("取消", null).show()
     }
@@ -409,7 +420,7 @@ class MainActivity : Activity() {
             .map { it.activityInfo.packageName }.distinct().singleOrNull()
     } catch (_: Exception) { null }
 
-    private fun launchProjectNavigation(a: String, b: String) {
+    private fun launchProjectNavigation(a: String, b: String, number: String) {
         if (!activityResumed || !hasWindowFocus()) { toast("请关闭键盘并返回本界面后重试"); return }
         val s = service() ?: return
         if (s.paused) { toast("请先人工确认恢复"); return }
@@ -421,7 +432,16 @@ class MainActivity : Activity() {
         if (!touch.armNavigationTarget(pkg)) {
             toast("无法确认软件 A 的操作范围，请重新打开主程序"); return
         }
-        if (!s.startProjectNavigation(a, b)) {
+        if (DesktopNameRules.normalized(b) == "扫一扫" && number.isNotEmpty()) {
+            try {
+                getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(
+                    android.content.ClipData.newPlainText("本次小程序编号",number))
+            } catch (_: Exception) {
+                touch.clearNavigationTarget()
+                toast("无法准备本次编号的剪贴板，请检查后重试");return
+            }
+        }
+        if (!s.startProjectNavigation(a, b, number)) {
             touch.clearNavigationTarget()
             toast("无法开始导航，请停止其他任务并检查权限"); return
         }
@@ -530,3 +550,4 @@ class MainActivity : Activity() {
     override fun onPause() { activityResumed = false; TouchAccessibilityService.executionEnabled = false; handler.removeCallbacks(refresh); super.onPause() }
     override fun onDestroy() { permissionDialog?.dismiss(); handler.removeCallbacksAndMessages(null); super.onDestroy() }
 }
+

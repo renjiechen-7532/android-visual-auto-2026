@@ -339,7 +339,7 @@ class CaptureService : Service() {
         desktopRunner?.stop("无法返回系统桌面", true)
     }
 
-    internal fun startProjectNavigation(nameA: String, nameB: String): Boolean {
+    internal fun startProjectNavigation(nameA: String, nameB: String, loginNumber: String): Boolean {
         val touch = TouchAccessibilityService.instance ?: return false
         if (!touch.hasNavigationTarget() || touch.scope != CrossScope.OWN ||
             !DesktopNameRules.valid(nameA) || !DesktopNameRules.valid(nameB) ||
@@ -347,17 +347,19 @@ class CaptureService : Service() {
         val ticket = beginLocalDemo() ?: return false
         projectRunner?.dispose()
         latestPreview = null; lastOcr = ""
-        val runner = ProjectNavigationRunner(this, ticket, nameA, nameB)
+        val runner = ProjectNavigationRunner(this, ticket, nameA, nameB, loginNumber)
         projectRunner = runner
         runner.start()
         return true
     }
 
-    internal fun copyProjectFrame(ticket: Int, desktop: Boolean, epoch: Long): Bitmap? {
+    internal fun projectFrameStamp() = frameTime
+
+    internal fun copyProjectFrame(ticket: Int, desktop: Boolean, epoch: Long, notBefore: Long): Bitmap? {
         val touch = TouchAccessibilityService.instance ?: return null
         val good = if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
             else touch.navigationForeground && touch.navigationEpoch == epoch
-        if (!good || !isLocalDemoActive(ticket) || frameTime < epoch || frameTime < localDemoStartedAt) return null
+        if (!good || !isLocalDemoActive(ticket) || frameTime < epoch || frameTime < localDemoStartedAt || frameTime < notBefore) return null
         return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
     }
 
@@ -532,3 +534,4 @@ class CaptureService : Service() {
     }
     override fun onBind(intent: Intent?): IBinder? = null
 }
+

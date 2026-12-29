@@ -34,6 +34,14 @@ class TouchAccessibilityService : AccessibilityService() {
         return true
     }
 
+    internal fun switchNavigationTargetAtHome(pkg: String, epoch: Long): Boolean {
+        if (scope != CrossScope.HOME || scopeChangedAt != epoch || pkg != "com.tencent.mm") return false
+        navigationTarget = pkg
+        navigationForeground = false
+        navigationEpoch = SystemClock.elapsedRealtime()
+        return true
+    }
+
     internal fun clearNavigationTarget() {
         navigationTarget = null
         navigationForeground = false
@@ -106,6 +114,11 @@ class TouchAccessibilityService : AccessibilityService() {
         if (hold) longPress(x, y, callback) else tap(x, y, callback)
     }
 
+    internal fun projectSwipe(x1: Float, y1: Float, x2: Float, y2: Float, epoch: Long, callback: (Boolean) -> Unit) {
+        if (!navigationForeground || navigationEpoch != epoch) { callback(false); return }
+        swipe(x1, y1, x2, y2, callback)
+    }
+
     internal fun projectReturnHome(epoch: Long): Boolean {
         if (!executionEnabled || !navigationForeground || navigationEpoch != epoch) return false
         return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
@@ -125,3 +138,4 @@ class TouchAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 }
+
