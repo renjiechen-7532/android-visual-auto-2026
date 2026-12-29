@@ -50,6 +50,7 @@ internal class ProjectNavigationRunner(
 
     fun start() {
         running = true
+        TouchAccessibilityService.instance?.beginStandaloneDesktop()
         move(Stage.HOME_A)
         service.crossStatus(ticket, "等待桌面，识别软件 A")
         schedule(1200L)
@@ -139,7 +140,7 @@ internal class ProjectNavigationRunner(
             stop(reason, true); return
         }
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
-        val scopeConfirmed = if (desktop) touch.scope == CrossScope.HOME else touch.refreshNavigationForeground()
+        val scopeConfirmed = if (desktop) touch.refreshStandaloneDesktop() else touch.refreshNavigationForeground()
         when (foregroundRecovery.evaluate(scopeConfirmed, now)) {
             ForegroundDecision.READY -> Unit
             ForegroundDecision.WAIT_WITHOUT_GESTURE -> {
@@ -157,7 +158,7 @@ internal class ProjectNavigationRunner(
                 return
             }
         }
-        val epoch = if (desktop) touch.scopeChangedAt else touch.navigationEpoch
+        val epoch = if (desktop) touch.standaloneDesktopEpoch else touch.navigationEpoch
         val frameStamp = service.projectFrameStamp()
         if (frameStamp == lastInspectedStamp) { lastFrameState = "尚未收到更新的屏幕帧"; schedule(); return }
         val bmp = service.copyProjectFrame(ticket, desktop, epoch, changedAt)
@@ -585,7 +586,7 @@ internal class ProjectNavigationRunner(
 
     private fun sameScope(desktop: Boolean, epoch: Long): Boolean {
         val touch = TouchAccessibilityService.instance ?: return false
-        return if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
+        return if (desktop) touch.standaloneDesktopCurrent(epoch)
         else touch.refreshNavigationForeground() && touch.navigationEpoch == epoch
     }
 
@@ -602,6 +603,10 @@ internal class ProjectNavigationRunner(
         val touch = TouchAccessibilityService.instance ?: run { stop("手势服务断开", true); return }
         if (!alive() || !sameScope(desktop, epoch) || !validBox(box, w, h) || !service.recoverLocalDemo(ticket)) {
             stop("动作前安全校验未通过", true); return
+        }
+        if (desktop && !touch.standaloneDesktopArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+            retry("桌面目标被遮挡或窗口已变化，等待新截图。" + touch.standaloneDesktopDiagnostic())
+            return
         }
         if (!desktop && !touch.verifyProjectArea(epoch, box.exactCenterX(), box.exactCenterY())) {
             retry("点击区域未通过窗口校验；" + touch.foregroundDiagnostic(false))
@@ -636,7 +641,10 @@ internal class ProjectNavigationRunner(
                 else schedule(if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) NavigationTiming.SAVE_OBSERVE_MS else NavigationTiming.AFTER_ACTION_MS)
             }
         }
-        if (desktop) touch.desktopLabelTap(box.exactCenterX(), box.exactCenterY(), epoch, done)
+        if (desktop) {
+            touch.standaloneDesktopTap(box.exactCenterX(), box.exactCenterY(), epoch, done)
+            touch.endStandaloneDesktop()
+        }
         else touch.projectGesture(box.exactCenterX(), box.exactCenterY(), epoch, longPress, done)
     }
 
@@ -646,6 +654,7 @@ internal class ProjectNavigationRunner(
             stop("保存后窗口校验未通过", true); return
         }
         lastAction = "确认保存成功后返回系统桌面"
+        touch.beginStandaloneDesktop()
         move(Stage.HOME_B)
         service.crossStatus(ticket, "识别到保存成功，返回桌面并准备打开软件 B")
         TouchAccessibilityService.executionEnabled = true
@@ -680,6 +689,7 @@ internal class ProjectNavigationRunner(
         reference=null
         loginNumber=""
         pendingThumbnail=null
+        TouchAccessibilityService.instance?.endStandaloneDesktop()
         TouchAccessibilityService.instance?.clearNavigationTarget()
         service.endProjectNavigation(ticket, message, failed, context, privateScreen)
     }

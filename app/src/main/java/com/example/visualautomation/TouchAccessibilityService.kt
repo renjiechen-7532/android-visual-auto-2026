@@ -27,7 +27,8 @@ class TouchAccessibilityService : AccessibilityService() {
     private var windowProof: WindowProof? = null
     private var windowCheckReason = "仅窗口事件校验（可选窗口服务未连接）"
 
-    private var standaloneDesktopActive = false
+    internal var standaloneDesktopActive = false
+        private set
     private var standaloneDesktopProofRequired = false
     private var standaloneDesktopProof: WindowProof? = null
     private var standaloneDesktopConfirmed = false
@@ -39,7 +40,7 @@ class TouchAccessibilityService : AccessibilityService() {
     @Suppress("DEPRECATION")
     internal fun beginStandaloneDesktop() {
         standaloneDesktopActive = true
-        standaloneDesktopProofRequired = WindowIdentityService.instance != null
+        standaloneDesktopProofRequired = windowProofRequired || WindowIdentityService.instance != null
         standaloneDesktopProof = null
         standaloneDesktopConfirmed = false
         standaloneDesktopEpoch = SystemClock.elapsedRealtime()
@@ -128,7 +129,8 @@ class TouchAccessibilityService : AccessibilityService() {
 
     /** Package metadata only; never read nodes, window contents, or event text. */
     internal fun foregroundDiagnostic(desktop: Boolean): String {
-        val expected = if (desktop) homePackage else navigationTarget
+        if (desktop) return standaloneDesktopDiagnostic()
+        val expected = navigationTarget
         val target = lastTargetEventAt?.let { (SystemClock.elapsedRealtime() - it).coerceAtLeast(0L) / 1000L }
         return "预期包：${expected ?: "尚未确定"}；最近窗口事件包：${lastWindowPackage ?: "未知"}；" +
             "前一个窗口事件包：${previousWindowPackage ?: "未知"}；" +
@@ -154,7 +156,7 @@ class TouchAccessibilityService : AccessibilityService() {
     }
 
     internal fun switchNavigationTargetAtHome(pkg: String, epoch: Long): Boolean {
-        if (scope != CrossScope.HOME || scopeChangedAt != epoch || pkg != "com.tencent.mm") return false
+        if (!standaloneDesktopCurrent(epoch) || pkg != "com.tencent.mm") return false
         navigationTarget = pkg
         windowProof = null
         windowProofRequired = windowProofRequired || WindowIdentityService.instance != null
@@ -221,7 +223,7 @@ class TouchAccessibilityService : AccessibilityService() {
         }
         if (standaloneDesktopActive) {
             // Establish the epoch during the launch, before a static desktop stops producing frames.
-            if (pkg == standaloneHomePackage || pkg == "com.android.systemui") {
+            if (WindowIdentityService.instance != null || pkg == standaloneHomePackage) {
                 refreshStandaloneDesktop()
             } else {
                 standaloneDesktopProof = null

@@ -31,4 +31,13 @@ class WindowIdentityRulesTest {
         assertFalse(proof.allows(WindowRect(10, 10, 90, 170)))
         assertFalse(proof.allows(WindowRect(99, 170, 101, 171)))
     }
+    @Test fun launcherWithSearchWidget() {
+        val home = app.copy(pkg="com.miui.home")
+        val search = bar.copy(isApplication=true, pkg="com.android.quicksearchbox")
+        val proof = WindowIdentityRules.verify("com.miui.home", listOf(home,search)).proof!!
+        assertTrue(proof.allows(WindowRect(20,80,21,81)))
+        assertFalse(proof.allows(WindowRect(20,10,21,11)))
+        assertNull(WindowIdentityRules.verify("com.miui.home", listOf(home.copy(focused=false),
+            search.copy(focused=true, active=true))).proof)
+    }
 }

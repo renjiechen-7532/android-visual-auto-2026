@@ -175,7 +175,7 @@ class CaptureService : Service() {
                         frameCount++
                         val now = SystemClock.elapsedRealtime()
                         lastImageTime = now
-                        val desktopEpoch = if (desktopRunner?.running == true)
+                        val desktopEpoch = if (TouchAccessibilityService.instance?.standaloneDesktopActive == true)
                             TouchAccessibilityService.instance?.standaloneDesktopEpoch ?: 0L else 0L
                         if (now - frameTime < projectSamplingMs && frame != null && frameTime > desktopEpoch) return@use
                         val plane = im.planes[0]
@@ -378,7 +378,7 @@ class CaptureService : Service() {
 
     internal fun copyProjectFrame(ticket: Int, desktop: Boolean, epoch: Long, notBefore: Long): Bitmap? {
         val touch = TouchAccessibilityService.instance ?: return null
-        val good = if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
+        val good = if (desktop) touch.standaloneDesktopCurrent(epoch) && frameTime > epoch
             else touch.navigationForeground && touch.navigationEpoch == epoch
         if (!good || !isLocalDemoActive(ticket) || frameTime < epoch || frameTime < localDemoStartedAt || frameTime < notBefore) return null
         return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
