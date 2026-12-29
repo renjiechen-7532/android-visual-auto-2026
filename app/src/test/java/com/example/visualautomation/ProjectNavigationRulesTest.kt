@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectNavigationRulesTest {
+    @Test fun deviceReportAndLastVisibleBadge() {
+        val page = listOf("畅游时代", "推荐项目", "(进行亞", "(锁定合", "锁定凸")
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(page))
+        for (other in listOf("锁定", "已完成", "进行", "未进行亞"))
+            assertFalse(ProjectNavigationRules.actionLabelMatches("进行中", other))
+        val boxes = listOf(ProjectNavigationRules.Badge(800,300,340),
+            ProjectNavigationRules.Badge(300,303,343), ProjectNavigationRules.Badge(810,150,190))
+        assertEquals(0, ProjectNavigationRules.lastBadge(100, boxes))
+        assertEquals(2, ProjectNavigationRules.lastBadge(100, boxes.reversed()))
+        assertNull(ProjectNavigationRules.lastBadge(350, boxes))
+    }
+
     @Test fun ignoresChangingNumbersAndUnrelatedContent() {
         val required = listOf("推荐项目", "进行中")
         assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(required))

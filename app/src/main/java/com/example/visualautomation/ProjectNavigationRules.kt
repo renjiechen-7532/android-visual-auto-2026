@@ -52,10 +52,18 @@ internal object ProjectNavigationRules {
         return listOf("免责声明", "第三方", "广告服务", "隐私", "财产安全", "请仔细阅读").any { t.contains(it) }
     }
     /** Narrow, action-specific OCR aliases; no substring matching or global character replacement. */
+    data class Badge(val x: Int, val top: Int, val bottom: Int)
+    fun lastBadge(headerBottom: Int, boxes: List<Badge>): Int? {
+        val valid = boxes.indices.filter { boxes[it].top > headerBottom && boxes[it].bottom > boxes[it].top }
+        val lowest = valid.maxByOrNull { boxes[it].top } ?: return null
+        val rowY = (boxes[lowest].top + boxes[lowest].bottom) / 2
+        return valid.filter { boxes[it].bottom > rowY }.maxByOrNull { boxes[it].x }
+    }
+
     fun actionLabelMatches(expected: String, observed: String): Boolean {
         val key = DesktopNameRules.normalized(expected)
         val value = DesktopNameRules.normalized(observed)
-        if (key == "进行中") return value.trim { it in "()（）[]【】〔〕「」﹙﹚" } == key
+        if (key == "进行中") return value.trim { it in "()（）[]【】〔〕「」﹙﹚" } in setOf(key, "进行亞")
         // Confirmed by device report: ML Kit confused 已 with 己 in this one label.
         // The caller still requires the known disclaimer context, unique box and geometry.
         if (key == "我已知晓") return value == key || value == "我己知晓"

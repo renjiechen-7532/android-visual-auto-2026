@@ -88,7 +88,7 @@ internal class ProjectNavigationRunner(
     }
     private fun expectedTarget(): String = when(stage) {
         Stage.HOME_A -> "桌面唯一软件名称：$nameA"
-        Stage.LIST -> if (waitingForA) "已选软件 A 成为前台应用" else "推荐项目标题及唯一进行中标签"
+        Stage.LIST -> if (waitingForA) "已选软件 A 成为前台应用" else "推荐项目标题及当前屏幕最后一个进行中标签"
         Stage.OPENING -> "已知温馨提示中的「我已知晓」，或已打开的二维码详情"
         Stage.DETAIL -> "二维码标签、保存说明和可定位图像"
         Stage.SAVE_DIALOG -> "「是否保存图片」及唯一确认按钮"
@@ -293,19 +293,21 @@ internal class ProjectNavigationRunner(
         }
         when (stage) {
             Stage.LIST -> {
-                if (page != ProjectPage.LIST) { unknownOrUnexpected(page, "预期推荐项目列表"); return }
+                if (page != ProjectPage.LIST && page != ProjectPage.UNKNOWN) {
+                    unknownOrUnexpected(page, "预期推荐项目列表"); return
+                }
                 val candidates = exactBoxes("进行中", lines)
-                val project = candidates.singleOrNull()
                 val header = exactBox("推荐项目", lines)
                 observed += "；进行中候选 ${candidates.size} 个；推荐项目标题" + if (header != null) "已识别" else "未唯一定位"
-                if (project == null || header == null || project.top <= header.bottom) {
-                    retry(when {
-                        candidates.isEmpty() -> "没有识别到进行中标签"
-                        candidates.size > 1 -> "进行中标签有多个候选"
-                        header == null -> "推荐项目标题未唯一定位"
-                        else -> "进行中标签不在推荐项目标题下方"
-                    }); return
-                }
+                if (header == null) { retry("推荐项目标题未唯一定位"); return }
+                if (candidates.isEmpty()) { retry("未定位到进行中标签（兼容进行亞）"); return }
+                if (page != ProjectPage.LIST) { retry("项目列表未确认"); return }
+                val index = ProjectNavigationRules.lastBadge(header.bottom, candidates.map {
+                    ProjectNavigationRules.Badge(it.centerX(), it.top, it.bottom)
+                })
+                if (index == null) { retry("推荐项目标题下方没有有效的进行中标签"); return }
+                val project = candidates[index]
+                observed += "；按屏幕顺序选最后一个，标签范围 $project"
                 gesture(project, w, h, false, epoch, false, Stage.OPENING, ProjectPage.LIST)
             }
             Stage.OPENING -> when (page) {
