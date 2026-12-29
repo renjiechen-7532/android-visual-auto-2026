@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ProjectNavigationRulesTest {
+    @Test fun sixProjectsUnlockInReadingOrder() {
+        for (active in 0..5) {
+            val labels = (0..5).map {
+                when {
+                    it < active -> "已完成"
+                    it == active -> if (active == 5) "(进行亞" else "进行中"
+                    else -> "锁定"
+                }
+            }
+            assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(listOf("推荐项目") + labels))
+            val ids = labels.indices.reversed().filter { ProjectNavigationRules.actionLabelMatches("进行中", labels[it]) }
+            val boxes = ids.map {
+                val y = 1100 + 250 * (it / 2)
+                ProjectNavigationRules.Badge(400 + 440 * (it % 2), y, y + 40)
+            }
+            assertEquals(active, ids[ProjectNavigationRules.lastBadge(1050, boxes)!!])
+        }
+        assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("推荐项目") + List(6) { "已完成" }))
+    }
+
     @Test fun deviceReportAndLastVisibleBadge() {
         val page = listOf("畅游时代", "推荐项目", "(进行亞", "(锁定合", "锁定凸")
         assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(page))
