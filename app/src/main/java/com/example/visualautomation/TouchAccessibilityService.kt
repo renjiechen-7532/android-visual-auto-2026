@@ -27,6 +27,78 @@ class TouchAccessibilityService : AccessibilityService() {
     private var windowProof: WindowProof? = null
     private var windowCheckReason = "仅窗口事件校验（可选窗口服务未连接）"
 
+    private var standaloneDesktopActive = false
+    private var standaloneDesktopProofRequired = false
+    private var standaloneDesktopProof: WindowProof? = null
+    private var standaloneDesktopConfirmed = false
+    internal var standaloneDesktopEpoch = 0L
+        private set
+    private var standaloneDesktopReason = "未启动独立桌面任务"
+    private var standaloneHomePackage: String? = null
+
+    @Suppress("DEPRECATION")
+    internal fun beginStandaloneDesktop() {
+        standaloneDesktopActive = true
+        standaloneDesktopProofRequired = WindowIdentityService.instance != null
+        standaloneDesktopProof = null
+        standaloneDesktopConfirmed = false
+        standaloneDesktopEpoch = SystemClock.elapsedRealtime()
+        standaloneHomePackage = try {
+            packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
+                PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        } catch (_: Exception) { null }
+        standaloneDesktopReason = "等待确认系统默认桌面"
+    }
+
+    internal fun endStandaloneDesktop() {
+        standaloneDesktopActive = false
+        standaloneDesktopProof = null
+        standaloneDesktopConfirmed = false
+    }
+
+    internal fun refreshStandaloneDesktop(): Boolean {
+        if (!standaloneDesktopActive) return false
+        val expected = standaloneHomePackage
+        val checker = WindowIdentityService.instance
+        if (checker != null) standaloneDesktopProofRequired = true
+        val check = if (expected == null) WindowCheck(null, "无法解析默认桌面包名")
+            else if (standaloneDesktopProofRequired)
+                checker?.inspect(expected) ?: WindowCheck(null, "可选窗口校验已断开")
+            else WindowCheck(null, if (lastWindowPackage == expected) "窗口事件确认系统桌面"
+                else "最后窗口事件不是默认桌面；可选窗口校验未连接")
+        val ok = expected != null && if (standaloneDesktopProofRequired) check.proof != null
+            else lastWindowPackage == expected
+        if (standaloneDesktopProof != check.proof || standaloneDesktopConfirmed != ok)
+            standaloneDesktopEpoch = SystemClock.elapsedRealtime()
+        standaloneDesktopProof = check.proof
+        standaloneDesktopConfirmed = ok
+        standaloneDesktopReason = check.reason
+        return ok
+    }
+
+    internal fun standaloneDesktopCurrent(epoch: Long): Boolean =
+        refreshStandaloneDesktop() && standaloneDesktopEpoch == epoch
+
+    internal fun standaloneDesktopArea(epoch: Long, x: Float, y: Float): Boolean {
+        if (!standaloneDesktopCurrent(epoch)) return false
+        if (!standaloneDesktopProofRequired) return true
+        val px = kotlin.math.floor(x).toInt()
+        val py = kotlin.math.floor(y).toInt()
+        val ok = standaloneDesktopProof?.allows(WindowRect(px, py, px + 1, py + 1)) == true
+        if (!ok) standaloneDesktopReason = "桌面目标落点被遮挡或不在桌面窗口内"
+        return ok
+    }
+
+    internal fun standaloneDesktopDiagnostic(): String =
+        "默认桌面包：${standaloneHomePackage ?: "未知"}；最近窗口事件：${lastWindowPackage ?: "未知"}；" +
+        "前一窗口事件：${previousWindowPackage ?: "未知"}；当前范围：$scope；" +
+        "可选窗口服务：${if (WindowIdentityService.instance != null) "已连接" else "未连接"}；校验：$standaloneDesktopReason"
+
+    internal fun standaloneDesktopTap(x: Float, y: Float, epoch: Long, callback: (Boolean) -> Unit) {
+        if (!standaloneDesktopArea(epoch, x, y)) { callback(false); return }
+        tap(x, y, callback)
+    }
+
     // Query current focus, not the last event and never use OCR as an identity proof.
     internal fun refreshNavigationForeground(): Boolean {
         val expected = navigationTarget ?: return false
@@ -113,6 +185,7 @@ class TouchAccessibilityService : AccessibilityService() {
         lastWindowPackage = null; previousWindowPackage = null
         scopeChangedAt = SystemClock.elapsedRealtime()
         clearNavigationTarget()
+        endStandaloneDesktop()
         homePackage = try {
             packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
                 PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
@@ -145,6 +218,16 @@ class TouchAccessibilityService : AccessibilityService() {
         if (lastWindowPackage != pkg) {
             previousWindowPackage = lastWindowPackage
             lastWindowPackage = pkg
+        }
+        if (standaloneDesktopActive) {
+            // Establish the epoch during the launch, before a static desktop stops producing frames.
+            if (pkg == standaloneHomePackage || pkg == "com.android.systemui") {
+                refreshStandaloneDesktop()
+            } else {
+                standaloneDesktopProof = null
+                standaloneDesktopConfirmed = false
+                standaloneDesktopEpoch = SystemClock.elapsedRealtime()
+            }
         }
         val isTarget = navigationTarget != null && pkg == navigationTarget
         if (isTarget) lastTargetEventAt = SystemClock.elapsedRealtime()
@@ -198,11 +281,12 @@ class TouchAccessibilityService : AccessibilityService() {
             !CrossTargets.installedAndTrusted(this, CrossTargets.A)) return false
         return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
     }
-    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; lastWindowPackage = null; scopeChangedAt = SystemClock.elapsedRealtime(); clearNavigationTarget() }
+    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; lastWindowPackage = null; scopeChangedAt = SystemClock.elapsedRealtime(); clearNavigationTarget(); endStandaloneDesktop() }
     override fun onDestroy() {
         executionEnabled = false
         scope = CrossScope.UNKNOWN
         clearNavigationTarget()
+        endStandaloneDesktop()
         if (instance === this) instance = null
         super.onDestroy()
     }

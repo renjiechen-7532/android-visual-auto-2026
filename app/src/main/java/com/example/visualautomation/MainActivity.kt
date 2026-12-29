@@ -99,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.4 · OCR 动态扫码导航与窗口校验")
+        body("0.8.5 · 桌面启动诊断与窗口校验")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
@@ -121,7 +121,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:" + packageName)))
         }
         button("屏幕常亮设置") { openAwakeSettings(false) }
-        body("本界面自动保持常亮。切换其他应用时请启用系统充电时保持唤醒；如果熄屏或锁定则会暂停报警。")
+        body("保持亮屏不等于截图授权或窗口校验。切换其他应用时请启用系统充电时保持唤醒；如果熄屏或锁定则会暂停报警。")
         title("截图与文字识别")
         button("5 秒后截图并 OCR") {
             val s = service() ?: return@button

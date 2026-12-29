@@ -11,10 +11,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 
-/**
- * One user-requested launch from the actual system launcher.
- * Never executes another gesture after the first desktop tap, and never automates the opened app.
- */
+/** One user-requested launch only, separately verified against the actual system launcher. */
 internal class DesktopOpenRunner(
     private val service: CaptureService,
     private val ticket: Int,
@@ -26,91 +23,120 @@ internal class DesktopOpenRunner(
     private var failures = 0
     private var tapped = false
     private var homeEpoch = 0L
+    private var lastFrameStamp = 0L
+    private var stage = "等待系统桌面"
+    private var observed = "尚未核验默认桌面"
+    private var ocrEvidence = "尚未对已确认桌面执行 OCR"
+    private var lastStatus = ""
     var running = false
         private set
 
     fun start() {
         running = true
-        deadline = SystemClock.elapsedRealtime() + 18000L
-        service.crossStatus(ticket, "正在返回真实桌面，等待 OCR 识别所选名称")
-        schedule(1300L)
+        TouchAccessibilityService.instance?.beginStandaloneDesktop()
+        deadline = SystemClock.elapsedRealtime() + 25000L
+        status("正在返回真实桌面，等待窗口确认")
+        handler.postDelayed({ if (running && !tapped) stop("等待超时：$stage；$observed", true) }, 25000L)
+        schedule(450L)
     }
 
     private fun alive() = running && service.isLocalDemoActive(ticket) && TouchAccessibilityService.instance != null
-    private fun schedule(delay: Long = 850L) {
+    private fun schedule(delay: Long = 1100L) {
         if (running) handler.postDelayed({ inspect() }, delay)
+    }
+    private fun status(message: String) {
+        if (lastStatus != message) {
+            lastStatus = message
+            service.crossStatus(ticket, message)
+        }
     }
 
     private fun inspect() {
-        if (!alive()) { stop("截图或手势服务不可用", true); return }
-        val scope = TouchAccessibilityService.instance?.scope ?: CrossScope.UNKNOWN
-        val now = SystemClock.elapsedRealtime()
-        if (tapped) {
-            if (scope != CrossScope.HOME && scope != CrossScope.UNKNOWN) {
-                stop("已发送一次桌面启动点击，检测到离开桌面；请核对打开的是所选应用。")
-            } else if (now >= deadline) {
-                stop("点击已发送，但未确认离开桌面；请手动核对。", true)
-            } else schedule()
-            return
-        }
-        if (now >= deadline) { stop("未能确认系统桌面或定位应用名称", true); return }
-        if (scope != CrossScope.HOME) {
-            if (homeEpoch != 0L) stop("识别期间离开系统桌面，已取消点击", true)
-            else schedule()
-            return
-        }
+        if (!alive()) { stop("截图、屏幕状态或手势服务不可用", true); return }
+        if (tapped) return
         val touch = TouchAccessibilityService.instance ?: run { stop("手势服务断开", true); return }
-        if (homeEpoch == 0L) homeEpoch = touch.scopeChangedAt
-        if (touch.scopeChangedAt != homeEpoch) {
-            stop("桌面窗口状态发生变化，已取消点击", true); return
+        if (SystemClock.elapsedRealtime() >= deadline) {
+            stop("等待超时：$stage；$observed", true); return
         }
-        val bitmap = service.copyDesktopFrame(ticket, homeEpoch)
-        if (bitmap == null) { schedule(); return }
+        if (!touch.refreshStandaloneDesktop()) {
+            TouchAccessibilityService.executionEnabled = false
+            stage = "等待系统桌面"
+            observed = "未确认默认桌面为当前焦点，不执行截图 OCR 或手势"
+            status("等待系统桌面确认，不点击")
+            schedule(); return
+        }
+        val epoch = touch.standaloneDesktopEpoch
+        if (homeEpoch != epoch) {
+            homeEpoch = epoch
+            lastFrameStamp = 0L
+            failures = 0
+        }
+        stage = "等待桌面有效截图"
+        observed = "桌面已确认，等待窗口确认后产生的新截图"
+        val stamp = service.projectFrameStamp()
+        if (!DesktopFramePolicy.ready(stamp, epoch, lastFrameStamp)) {
+            if (stamp > 0 && stamp == lastFrameStamp) observed = "未收到不同于上次识别的新截图"
+            schedule(); return
+        }
+        val bitmap = service.copyDesktopFrame(ticket, epoch)
+        if (bitmap == null) { status("桌面已确认，等待新截图"); schedule(); return }
         val w = bitmap.width
         val h = bitmap.height
+        lastFrameStamp = stamp
+        stage = "识别桌面应用名称"
+        observed = "已获取桌面截图，等待 OCR"
+        status("已取得桌面截图，正在识别名称")
+        ocrEvidence = "已提交桌面截图，等待 OCR 返回"
         recognizer.process(InputImage.fromBitmap(bitmap, 0))
             .addOnSuccessListener { result ->
-                if (!alive() || !sameDesktop()) {
-                    bitmap.recycle()
-                    if (running) stop("已离开当前桌面，已取消点击", true)
-                    return@addOnSuccessListener
-                }
-                service.recordDesktopObservation(ticket, bitmap, result.text)
-                bitmap.recycle()
-                val lines = result.textBlocks.flatMap { it.lines }
-                val index = DesktopNameRules.uniqueIndex(appName, lines.map { it.text })
-                val box = index?.let { lines[it].boundingBox }
-                if (box == null || !validBox(box, w, h)) {
-                    retry("未找到唯一、完整的应用名称"); return@addOnSuccessListener
-                }
-                if (!service.recoverLocalDemo(ticket) || !alive() || !sameDesktop()) {
-                    stop("执行前桌面状态发生变化，已取消", true); return@addOnSuccessListener
-                }
-                val serviceTouch = TouchAccessibilityService.instance ?: run {
-                    stop("手势服务不可用", true); return@addOnSuccessListener
-                }
-                // Set before dispatch: no repeated tap even on failure or a stale screenshot.
-                tapped = true
-                deadline = SystemClock.elapsedRealtime() + 6500L
-                service.crossStatus(ticket, "已确认唯一名称，正在执行一次桌面点击")
-                TouchAccessibilityService.executionEnabled = true
-                serviceTouch.desktopLabelTap(box.exactCenterX(), box.exactCenterY(), homeEpoch) { ok ->
-                    TouchAccessibilityService.executionEnabled = false
-                    if (running) {
-                        if (ok) schedule(1000L) else stop("桌面点击取消或失败", true)
+                try {
+                    if (!alive()) { if (running) stop("截图或手势服务不可用", true); return@addOnSuccessListener }
+                    if (!touch.standaloneDesktopCurrent(epoch)) {
+                        stage = "等待系统桌面"
+                        observed = "OCR 期间窗口状态变化，旧识别结果已丢弃"
+                        schedule(); return@addOnSuccessListener
                     }
-                }
+                    service.recordDesktopObservation(ticket, bitmap, result.text, epoch)
+                    val lines = result.textBlocks.flatMap { it.lines }
+                    val index = DesktopNameRules.uniqueIndex(appName, lines.map { it.text })
+                    val count = lines.count { DesktopNameRules.normalized(it.text) == DesktopNameRules.normalized(appName) }
+                    ocrEvidence = "当前已确认桌面的 OCR 行数：${lines.size}；完整名称匹配数：$count\n" + "仅记录匹配统计"
+                    val box = index?.let { lines[it].boundingBox }
+                    if (box == null) {
+                        retry(if (lines.isEmpty()) "OCR 实际返回零行文字" else if (count > 1) "同名应用标签存在多个" else "未找到唯一完整名称")
+                        return@addOnSuccessListener
+                    }
+                    if (!validBox(box, w, h)) {
+                        retry("截图尺寸与系统显示尺寸不同，或目标坐标无效；截图 ${w}×$h")
+                        return@addOnSuccessListener
+                    }
+                    if (!alive() || !touch.standaloneDesktopCurrent(epoch) ||
+                        !touch.standaloneDesktopArea(epoch, box.exactCenterX(), box.exactCenterY())) {
+                        retry("目标区域未通过当前桌面窗口及遮挡校验"); return@addOnSuccessListener
+                    }
+                    if (!service.recoverLocalDemo(ticket)) { stop("任务状态改变，取消点击", true); return@addOnSuccessListener }
+                    if (SystemClock.elapsedRealtime() >= deadline) { stop("OCR 返回时已超时，取消点击", true); return@addOnSuccessListener }
+                    tapped = true
+                    handler.postDelayed({ if (running) stop("未收到手势结果，不重复点击", true) }, 6500L)
+                    stage = "桌面启动点击"
+                    observed = "唯一目标名称已确认；准备派发一次点击"
+                    status("已确认唯一名称，执行一次桌面点击")
+                    TouchAccessibilityService.executionEnabled = true
+                    touch.standaloneDesktopTap(box.exactCenterX(), box.exactCenterY(), epoch) { ok ->
+                        TouchAccessibilityService.executionEnabled = false
+                        if (running) {
+                            if (ok) stop("已派发一次桌面启动点击，请核对打开的是所选应用")
+                            else stop("桌面点击取消或失败；不会重复点击", true)
+                        }
+                    }
+                } finally { bitmap.recycle() }
             }
-            .addOnFailureListener {
+            .addOnFailureListener { error ->
                 bitmap.recycle()
-                if (alive() && sameDesktop()) retry("桌面 OCR 识别失败")
-                else if (running) stop("桌面或截图权限已变化", true)
+                ocrEvidence = "OCR 引擎未返回文字结果"
+                if (alive() && touch.standaloneDesktopCurrent(epoch)) retry("桌面 OCR 引擎失败：" + error.javaClass.simpleName)
+                else if (running) { stage = "等待系统桌面"; observed = "OCR 期间窗口或权限已变化"; schedule() }
             }
-    }
-
-    private fun sameDesktop(): Boolean {
-        val touch = TouchAccessibilityService.instance ?: return false
-        return touch.scope == CrossScope.HOME && touch.scopeChangedAt == homeEpoch
     }
 
     @Suppress("DEPRECATION")
@@ -123,8 +149,9 @@ internal class DesktopOpenRunner(
 
     private fun retry(message: String) {
         TouchAccessibilityService.executionEnabled = false
-        if (++failures >= 3) { stop(message + "，连续三次失败", true); return }
-        service.desktopRetry(ticket, message)
+        observed = message
+        if (++failures >= 3) { stop(message + "；连续三次有效截图复核失败", true); return }
+        status("桌面识别复核：$message")
         schedule(1500L)
     }
 
@@ -133,7 +160,13 @@ internal class DesktopOpenRunner(
         running = false
         handler.removeCallbacksAndMessages(null)
         TouchAccessibilityService.executionEnabled = false
-        service.endDesktopOpen(ticket, message, failed)
+        val touch = TouchAccessibilityService.instance
+        val context = FailureContext(stage, "系统默认桌面上的唯一完整名称「$appName」", observed,
+            (touch?.standaloneDesktopDiagnostic() ?: "手势服务未连接") + "\n" +
+            service.desktopFrameEvidence(homeEpoch) + "\n" + ocrEvidence,
+            "有效截图识别失败 $failures 次；同一截图不重复识别；超时或失败停止手势")
+        touch?.endStandaloneDesktop()
+        service.endDesktopOpen(ticket, message, failed, context)
     }
 
     fun dispose() {

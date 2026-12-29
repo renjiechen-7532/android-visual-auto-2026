@@ -175,7 +175,9 @@ class CaptureService : Service() {
                         frameCount++
                         val now = SystemClock.elapsedRealtime()
                         lastImageTime = now
-                        if (now - frameTime < projectSamplingMs && frame != null) return@use
+                        val desktopEpoch = if (desktopRunner?.running == true)
+                            TouchAccessibilityService.instance?.standaloneDesktopEpoch ?: 0L else 0L
+                        if (now - frameTime < projectSamplingMs && frame != null && frameTime > desktopEpoch) return@use
                         val plane = im.planes[0]
                         val w0 = im.width
                         val h0 = im.height
@@ -308,6 +310,7 @@ class CaptureService : Service() {
         desktopRunner?.dispose()
         latestPreview = null
         lastOcr = ""
+        projectSamplingMs = 350L
         val runner = DesktopOpenRunner(this, ticket, name)
         desktopRunner = runner
         runner.start()
@@ -316,24 +319,29 @@ class CaptureService : Service() {
 
     internal fun copyDesktopFrame(ticket: Int, homeEpoch: Long): Bitmap? {
         if (!isLocalDemoActive(ticket) || frameTime < homeEpoch || frameTime < localDemoStartedAt ||
-            TouchAccessibilityService.instance?.scope != CrossScope.HOME) return null
+            TouchAccessibilityService.instance?.standaloneDesktopCurrent(homeEpoch) != true) return null
         return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
     }
 
-    internal fun recordDesktopObservation(ticket: Int, screen: Bitmap, text: String) {
-        if (!isLocalDemoActive(ticket) || TouchAccessibilityService.instance?.scope != CrossScope.HOME) return
+    internal fun recordDesktopObservation(ticket: Int, screen: Bitmap, text: String, epoch: Long) {
+        if (!isLocalDemoActive(ticket) || TouchAccessibilityService.instance?.standaloneDesktopCurrent(epoch) != true) return
         latestPreview = try { screen.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
         lastOcr = text
     }
 
-    internal fun desktopRetry(ticket: Int, message: String) {
-        if (isLocalDemoActive(ticket)) alarm("桌面识别：" + message + "，已暂停复核", false, latestPreview, true)
+    internal fun desktopFrameEvidence(epoch: Long): String {
+        val now = SystemClock.elapsedRealtime()
+        fun age(stamp: Long) = if (stamp <= 0L) "尚未收到" else "${(now-stamp).coerceAtLeast(0L)}毫秒前"
+        return "累计接收帧：$frameCount；最近原始帧：${age(lastImageTime)}；最近可用截图：${age(frameTime)}" +
+            "；截图尺寸：${frame?.width ?: 0}×${frame?.height ?: 0}；" +
+            "截图是否晚于桌面确认：${if (epoch > 0L && frameTime >= epoch) "是" else "否或尚未确认"}"
     }
 
-    internal fun endDesktopOpen(ticket: Int, message: String, failed: Boolean) {
+    internal fun endDesktopOpen(ticket: Int, message: String, failed: Boolean, context: FailureContext) {
         if (ticket != generation || destroyed) return
         TouchAccessibilityService.executionEnabled = false
-        if (failed) alarm("桌面启动：" + message, true, latestPreview)
+        projectSamplingMs = 1000L
+        if (failed) alarm("桌面启动：" + message, true, latestPreview, false, context)
         else {
             ++generation
             paused = false
