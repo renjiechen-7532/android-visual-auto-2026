@@ -303,7 +303,7 @@ class CaptureService : Service() {
         crossRunner?.stop("无法启动独立测试应用", true)
     }
 
-    internal fun startDesktopOpen(name: String): Boolean {
+    internal fun startDesktopOpen(name: String, useIcon: Boolean = false): Boolean {
         if (!DesktopNameRules.valid(name) || projectRunner?.running == true || crossRunner?.running == true ||
             desktopRunner?.running == true || TouchAccessibilityService.instance?.scope != CrossScope.OWN) return false
         val ticket = beginLocalDemo() ?: return false
@@ -311,7 +311,7 @@ class CaptureService : Service() {
         latestPreview = null
         lastOcr = ""
         projectSamplingMs = 350L
-        val runner = DesktopOpenRunner(this, ticket, name)
+        val runner = DesktopOpenRunner(this, ticket, name, useIcon)
         desktopRunner = runner
         runner.start()
         return true

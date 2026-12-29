@@ -15,7 +15,7 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 internal class DesktopOpenRunner(
     private val service: CaptureService,
     private val ticket: Int,
-    private val appName: String
+    private val appName: String, private val useIcon: Boolean = false
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
@@ -101,11 +101,18 @@ internal class DesktopOpenRunner(
                     val index = DesktopNameRules.uniqueIndex(appName, lines.map { it.text })
                     val count = lines.count { DesktopNameRules.normalized(it.text) == DesktopNameRules.normalized(appName) }
                     ocrEvidence = "当前已确认桌面的 OCR 行数：${lines.size}；完整名称匹配数：$count\n" + "仅记录匹配统计"
-                    val box = index?.let { lines[it].boundingBox }
-                    if (box == null) {
+                    val label = index?.let { lines[it].boundingBox }
+                    if (label == null) {
                         retry(if (lines.isEmpty()) "OCR 实际返回零行文字" else if (count > 1) "同名应用标签存在多个" else "未找到唯一完整名称")
                         return@addOnSuccessListener
                     }
+                    val box = if (useIcon) {
+                        val pixels = IntArray(w*h)
+                        bitmap.getPixels(pixels,0,w,0,0,w,h)
+                        val icon = LauncherIcon.find(VisualFrame(w,h,pixels),VisualBox(label.left,label.top,label.right,label.bottom))
+                        if (icon == null) { retry("已找到名称，未确认上方图标轮廓"); return@addOnSuccessListener }
+                        Rect(icon.left,icon.top,icon.right,icon.bottom)
+                    } else label
                     if (!validBox(box, w, h)) {
                         retry("截图尺寸与系统显示尺寸不同，或目标坐标无效；截图 ${w}×$h")
                         return@addOnSuccessListener

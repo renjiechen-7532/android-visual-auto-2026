@@ -25,6 +25,7 @@ internal class ProjectNavigationRunner(
     private enum class Stage { HOME_A, LIST, OPENING, DETAIL, SAVE_DIALOG, SAVED, HOME_B, B_LAUNCHED, SCANNER, ALBUM, MINI_HOME, MINI_LEVELS, MINI_PROFILE, LOGIN, LOGIN_MENU, LOGIN_VERIFY, LOGIN_DONE }
     private val handler = Handler(Looper.getMainLooper())
     private val recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private var waitingForA = false
     private var stage = Stage.HOME_A
     private var previous: ProjectPage? = null
     private var deadline = 0L
@@ -68,7 +69,7 @@ internal class ProjectNavigationRunner(
     private fun allowsStartupWait(s: Stage) = s in setOf(Stage.LIST, Stage.OPENING, Stage.SCANNER, Stage.MINI_HOME, Stage.MINI_LEVELS, Stage.MINI_PROFILE)
     private fun stageLabel(): String = when (stage) {
         Stage.HOME_A -> "打开软件 A"
-        Stage.LIST -> "进入软件 A，寻找当前项目"
+        Stage.LIST -> if (waitingForA) "等待软件 A 打开" else "进入软件 A，寻找当前项目"
         Stage.OPENING -> "点击进行中的项目，处理免责声明"
         Stage.DETAIL -> "等待二维码任务详情"
         Stage.SAVE_DIALOG -> "等待保存二维码确认弹窗"
@@ -87,7 +88,7 @@ internal class ProjectNavigationRunner(
     }
     private fun expectedTarget(): String = when(stage) {
         Stage.HOME_A -> "桌面唯一软件名称：$nameA"
-        Stage.LIST -> "推荐项目标题及唯一进行中标签"
+        Stage.LIST -> if (waitingForA) "已选软件 A 成为前台应用" else "推荐项目标题及唯一进行中标签"
         Stage.OPENING -> "已知温馨提示中的「我已知晓」，或已打开的二维码详情"
         Stage.DETAIL -> "二维码标签、保存说明和可定位图像"
         Stage.SAVE_DIALOG -> "「是否保存图片」及唯一确认按钮"
@@ -141,6 +142,7 @@ internal class ProjectNavigationRunner(
         }
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
         val scopeConfirmed = if (desktop) touch.refreshStandaloneDesktop() else touch.refreshNavigationForeground()
+        if (waitingForA && scopeConfirmed && stage == Stage.LIST) waitingForA = false
         when (foregroundRecovery.evaluate(scopeConfirmed, now)) {
             ForegroundDecision.READY -> Unit
             ForegroundDecision.WAIT_WITHOUT_GESTURE -> {
@@ -154,6 +156,10 @@ internal class ProjectNavigationRunner(
             ForegroundDecision.TIMED_OUT -> {
                 observed = if (desktop) "系统桌面仍无法确认" else "当前前台仍无法确认属于已选应用（${touch.scope.name}）"
                 lastFrameState = "前台校验未恢复；" + touch.foregroundDiagnostic(desktop)
+                if (waitingForA) {
+                    stop("已点击软件 A 图标，但未确认应用打开。未重复点击。" + touch.foregroundDiagnostic(false), true)
+                    return
+                }
                 stop("目标窗口持续未确认，已停止手势；请检查前台包名和上一次 OCR", true)
                 return
             }
@@ -205,7 +211,13 @@ internal class ProjectNavigationRunner(
                         if (next == Stage.SCANNER && !touch.switchNavigationTargetAtHome("com.tencent.mm", epoch)) {
                             stop("软件 B 前台范围切换失败", true); return@addOnSuccessListener
                         }
-                        gesture(box, w, h, true, epoch, false, next, null)
+                        val target = if(stage == Stage.HOME_A) {
+                            LauncherIcon.find(visual(bmp),box.visualBox())?.rect() ?: run {
+                                retry("已找到软件 A 名称，但未确认文字上方的图标轮廓")
+                                return@addOnSuccessListener
+                            }
+                        } else box
+                        gesture(target, w, h, true, epoch, false, next, null)
                     } else {
                         val visibleText = lineText + elementText
                         if (secondaryStage()) {
@@ -614,6 +626,7 @@ internal class ProjectNavigationRunner(
         }
         lastAction = stageLabel() + " → " + (if(longPress) "长按" else "单击") +
             "（截图定位于 ${box.centerX()}, ${box.centerY()}）"
+        if (desktop && next == Stage.LIST) waitingForA = true
         move(next, prior)
         service.crossStatus(ticket, when (next) {
             Stage.LIST -> "正在打开软件 A，等待推荐项目"

@@ -99,7 +99,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.6 · 项目导航与桌面窗口校验")
+        body("0.8.7 · 项目导航与桌面窗口校验")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
@@ -163,7 +163,7 @@ class MainActivity : Activity() {
             names.edit().putString("desktop_app_a", nameA.text.toString().trim())
                 .putString("desktop_app_b", nameB.text.toString().trim()).apply()
         }
-        button("回桌面并打开软件 A") { saveNames(); startDesktopOpen(nameA.text.toString().trim()) }
+        button("回桌面并打开软件 A") { saveNames(); startDesktopOpen(nameA.text.toString().trim(), true) }
         button("回桌面并打开软件 B") { saveNames(); startDesktopOpen(nameB.text.toString().trim()) }
         body("启动前请收起输入法键盘。找不到目标名称、识别重复或离开桌面，程序会停止并报警。")
         title("单次项目导航")
@@ -461,7 +461,7 @@ class MainActivity : Activity() {
         } catch (_: Exception) { s.projectLaunchFailed(); toast("系统无法返回桌面") }
     }
 
-    private fun startDesktopOpen(name: String) {
+    private fun startDesktopOpen(name: String, useIcon: Boolean = false) {
         if (!DesktopNameRules.valid(name)) { toast("请先输入完整的软件名称"); return }
         val s = service() ?: return
         if (s.paused) { toast("请先人工确认恢复"); return }
@@ -470,7 +470,7 @@ class MainActivity : Activity() {
         if (!hasWindowFocus() || touch.scope != CrossScope.OWN) {
             toast("请收起键盘，回到本应用主界面再试"); return
         }
-        if (!s.startDesktopOpen(name)) { toast("无法启动桌面识别，请检查服务是否正在运行其他任务"); return }
+        if (!s.startDesktopOpen(name, useIcon)) { toast("无法启动桌面识别，请检查服务是否正在运行其他任务"); return }
         try {
             startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
