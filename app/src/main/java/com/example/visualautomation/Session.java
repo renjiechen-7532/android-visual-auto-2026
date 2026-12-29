@@ -84,6 +84,10 @@ public final class Session extends Service {
             DisplayMetrics size=new DisplayMetrics();
             getSystemService(WindowManager.class).getDefaultDisplay().getRealMetrics(size);
             width=size.widthPixels;height=size.heightPixels;
+            if(Build.VERSION.SDK_INT>=30){
+                Rect bounds=getSystemService(WindowManager.class).getMaximumWindowMetrics().getBounds();
+                width=bounds.width();height=bounds.height();
+            }
             frames=new Frames(projection,width,height,size.densityDpi,new Handler(camera.getLooper()));
             light=getSystemService(PowerManager.class).newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK,"visual:run");
             light.setReferenceCounted(false);
@@ -245,7 +249,9 @@ public final class Session extends Service {
                     if(failure!=null){inform("等待前台 · "+failure);Thread.sleep(850);continue;}
                     Frames.Sample shot=source.read(seen,2400);
                     if(shot==null){
-                        if(timer.failed(now(),false,false)){error("没有新的屏幕帧，请检查全屏共享是否中断");return;}
+                        if(timer.failed(now(),false,false)){
+                            error("没有新的屏幕帧，请检查全屏共享。此前状态为 "+observation);return;
+                        }
                         continue;
                     }
                     seen=shot.sequence;
@@ -284,7 +290,10 @@ public final class Session extends Service {
                         case STOP: error(answer.note);return;
                         case DONE: finish(answer.note);return;
                         default:
-                            if(now()-shot.stamp>3700){inform("识别帧过旧，重新采集");continue;}
+                            if(now()-shot.stamp>3700){
+                                observation+="，识别帧过旧，未点击";
+                                inform("识别帧过旧，重新采集");continue;
+                            }
                             if(gestures>=55){error("本次操作次数达到上限");return;}
                             seen=source.count();
                             dispatch(answer,false);

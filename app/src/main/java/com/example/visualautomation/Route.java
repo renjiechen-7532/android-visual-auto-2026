@@ -38,7 +38,6 @@ final class Route {
     final boolean navigate;
     Stage stage;
     int scrolls,practiceCount,practiceIndex,position;
-    boolean quiz;
     Pixels.Mark key;
     private Box pending;
     String wanted="";
@@ -96,9 +95,9 @@ final class Route {
                         return waitFor("提示标题、知晓按钮或免责声明线索不完整");
                     return tap(ok,Stage.DETAIL);
                 }
-                Box code=r.one("二维码",b->b.x()<w*.40);
                 Box hint=only(r.all(s->s.contains("二维码") && s.contains("保存"),b->b.y()>h*.4));
-                if(code==null || hint==null || hint.t-code.b<w*.27) return waitFor("二维码标题或下方保存提示未定位");
+                Box code=r.one("二维码",b->b.x()<w*.40 && hint!=null && hint.t-b.b>w*.27);
+                if(code==null || hint==null) return waitFor("二维码标题或下方保存提示未定位");
                 int margin=Math.max(3,w/90);
                 key=p.extract(new Box(w*16/100,code.b+margin,w*84/100,hint.t-margin),false);
                 if(key==null) return waitFor("图片尚未加载或未找到方形码图案");
@@ -124,12 +123,13 @@ final class Route {
                     Pixels.Grid grid=p.grid(r.one("所有图片",b->b.t<h/5),scrolls==0);
                     Pixels.Search match=p.find(key,grid);
                     if(match.unique()){
+                        emptyFrame=false;
                         if(match.hit.near(pending)) return tap(match.hit,Stage.ENTRY);
                         pending=match.hit;
                         return waitFor("找到一个匹配，等待下一帧复核");
                     }
                     pending=null;
-                    if(match.unsure()) return waitFor("图片分数接近或存在多张相似码图");
+                    if(match.unsure()){emptyFrame=false;return waitFor("图片分数接近或存在多张相似码图");}
                     if(scrolls>=4) return waitFor("首屏和四次滑动后仍未匹配本次二维码");
                     // Observe a second frame before scrolling to allow thumbnails to load.
                     if(!emptyFrame){emptyFrame=true;return waitFor("等待缩略图加载，完整图片 "+grid.cells.size()+" 张");}
@@ -144,7 +144,8 @@ final class Route {
                     Box submit=submit(r,id);
                     if(submit==null) return waitFor("编号下方的保存或确定按钮未唯一定位");
                     if(number.isEmpty()) return done("已打开登录表单，编号未填写，停在此处");
-                     int fieldTop=id.b; Box existing=r.one(number,b->b.t>fieldTop && b.b<submit.t);
+                    int fieldTop=id.b;
+                    Box existing=r.one(number,b->b.t>fieldTop && b.b<submit.t);
                     if(existing!=null) return tap(submit,Stage.POST);
                     for(Readings.Word word:r.words)
                         if(word.box.t>id.b && word.box.b<submit.t && word.value.matches("[0-9]+"))
@@ -162,7 +163,7 @@ final class Route {
                     return tap(login,Stage.FORM);
                 Box tab=r.one("答题",b->b.x()>w*.65 && b.y()>h*.88);
                 if(stage==Stage.ENTRY && tab!=null && r.has("参与答题","答题卡","快乐答题","获得积分")){
-                    quiz=true;return tap(tab,Stage.LOGIN);
+                    return tap(tab,Stage.LOGIN);
                 }
                 return waitFor("未找到开始游戏、答题页入口或登录按钮");
             }

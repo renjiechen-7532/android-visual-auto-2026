@@ -201,8 +201,8 @@ final class Pixels {
         int size=Math.min(w/6,caption.h()*5);
         int low=Math.max(size/2,caption.t-size*4/5),high=caption.t-size/3;
         int radius=size/3,center=caption.x(),score=0,cy=0;
-        if(center<radius || center+radius>=w) return null;
-        for(int y=low;y<=high;y+=2){
+        if(center<radius || center+radius+2>=w) return null;
+        for(int y=low;y<=high && y+radius+2<h;y+=2){
             int count=0;
             for(int b=y-radius;b<y+radius;b+=3) for(int a=center-radius;a<center+radius;a+=3){
                 int u=color(a,b),v=color(a+2,b+2);

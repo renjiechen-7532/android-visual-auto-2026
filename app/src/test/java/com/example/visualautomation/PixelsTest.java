@@ -37,7 +37,7 @@ public class PixelsTest {
         s.consider(title,.96);assertTrue(s.unique());s.consider(title,.95);
         assertFalse(s.unique());assertTrue(s.unsure());
     }
-    Pixels.Mark mark(int size,int seed){
+    Pixels pattern(int size,int seed){
         int[] rgb=new int[size*size];
         Random random=new Random(seed);
         Arrays.fill(rgb,0xffffffff);
@@ -46,11 +46,37 @@ public class PixelsTest {
             for(int j=(1+4*y)*size/90;j<(3+4*y)*size/90;j++)
                 for(int i=(1+4*x)*size/90;i<(3+4*x)*size/90;i++) rgb[j*size+i]=0xff131313;
         }
-        return new Pixels(size,size,rgb).extract(new Box(0,0,size,size),true);
+        return new Pixels(size,size,rgb);
+    }
+    Pixels.Mark mark(int size,int seed){
+        return pattern(size,seed).extract(new Box(0,0,size,size),true);
     }
     @Test public void compareActualShape(){
         Pixels.Mark ref=mark(360,11);
         assertTrue(ref.compare(mark(180,11))>.9);
         assertTrue(ref.compare(mark(180,13))<.6);
+    }
+
+    @Test public void galleryNeedsSameMatchInTwoFrames(){
+        Pixels g=make(4,false);
+        Route route=new Route(Route.Stage.GALLERY,"","","","","","",true);
+        Readings r=new Readings().add("所有图片",title,true);
+        route.key=mark(360,11);
+        Box cell=g.grid(title,true).cells.get(6);
+        int[] rgb=new int[g.w*g.h];
+        for(int y=0;y<g.h;y++)for(int x=0;x<g.w;x++)rgb[y*g.w+x]=g.color(x,y);
+        Pixels qr=pattern(cell.w(),11);
+        for(int y=0;y<cell.h();y++)for(int x=0;x<cell.w();x++)
+            rgb[(y+cell.t)*g.w+x+cell.l]=qr.color(x,y*qr.h/cell.h());
+        Pixels full=new Pixels(g.w,g.h,rgb);
+        assertEquals(Route.Kind.WAIT,route.decide(r,full).kind);
+        assertEquals(Route.Kind.WAIT,route.decide(r,g).kind);
+        assertEquals(Route.Kind.WAIT,route.decide(r,full).kind);
+        Route.Action result=route.decide(r,full);
+        assertEquals(Route.Kind.TAP,result.kind);
+        assertTrue(cell.near(result.area));
+        route.advance(result);
+        assertEquals(Route.Stage.ENTRY,route.stage);
+        assertNull(route.key);
     }
 }
