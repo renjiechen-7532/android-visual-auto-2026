@@ -19,6 +19,28 @@ class TouchAccessibilityService : AccessibilityService() {
     @Volatile internal var scopeChangedAt = 0L
         private set
     private var homePackage: String? = null
+    private var navigationTarget: String? = null
+    @Volatile internal var navigationForeground = false
+        private set
+    @Volatile internal var navigationEpoch = 0L
+        private set
+
+    internal fun armNavigationTarget(pkg: String): Boolean {
+        if (scope != CrossScope.OWN || pkg == packageName || pkg == homePackage ||
+            pkg == CrossTargets.A || pkg == CrossTargets.B || pkg.isBlank()) return false
+        navigationTarget = pkg
+        navigationForeground = false
+        navigationEpoch = SystemClock.elapsedRealtime()
+        return true
+    }
+
+    internal fun clearNavigationTarget() {
+        navigationTarget = null
+        navigationForeground = false
+        navigationEpoch = SystemClock.elapsedRealtime()
+    }
+
+    internal fun hasNavigationTarget() = navigationTarget != null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -26,6 +48,7 @@ class TouchAccessibilityService : AccessibilityService() {
         executionEnabled = false
         scope = CrossScope.UNKNOWN
         scopeChangedAt = SystemClock.elapsedRealtime()
+        clearNavigationTarget()
         homePackage = try {
             packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),
                 PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
@@ -55,6 +78,11 @@ class TouchAccessibilityService : AccessibilityService() {
         val e = event ?: return
         if (e.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = e.packageName?.toString() ?: return
+        val isTarget = navigationTarget != null && pkg == navigationTarget
+        if (isTarget != navigationForeground) {
+            navigationForeground = isTarget
+            navigationEpoch = SystemClock.elapsedRealtime()
+        }
         val nextScope = when (pkg) {
             packageName -> CrossScope.OWN
             CrossTargets.A -> CrossScope.ALPHA
@@ -73,15 +101,26 @@ class TouchAccessibilityService : AccessibilityService() {
         tap(x, y, callback)
     }
 
+    internal fun projectGesture(x: Float, y: Float, epoch: Long, hold: Boolean, callback: (Boolean) -> Unit) {
+        if (!navigationForeground || navigationEpoch != epoch) { callback(false); return }
+        if (hold) longPress(x, y, callback) else tap(x, y, callback)
+    }
+
+    internal fun projectReturnHome(epoch: Long): Boolean {
+        if (!executionEnabled || !navigationForeground || navigationEpoch != epoch) return false
+        return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
+    }
+
     internal fun testReturnHome(): Boolean {
         if (!executionEnabled || scope != CrossScope.ALPHA ||
             !CrossTargets.installedAndTrusted(this, CrossTargets.A)) return false
         return try { performGlobalAction(GLOBAL_ACTION_HOME) } catch (_: RuntimeException) { false }
     }
-    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; scopeChangedAt = SystemClock.elapsedRealtime() }
+    override fun onInterrupt() { executionEnabled = false; scope = CrossScope.UNKNOWN; scopeChangedAt = SystemClock.elapsedRealtime(); clearNavigationTarget() }
     override fun onDestroy() {
         executionEnabled = false
         scope = CrossScope.UNKNOWN
+        clearNavigationTarget()
         if (instance === this) instance = null
         super.onDestroy()
     }

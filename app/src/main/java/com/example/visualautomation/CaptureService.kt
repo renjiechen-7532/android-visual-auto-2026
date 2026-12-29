@@ -70,6 +70,7 @@ class CaptureService : Service() {
     private var localDemoStartedAt = 0L
     private var crossRunner: CrossAppRunner? = null
     private var desktopRunner: DesktopOpenRunner? = null
+    private var projectRunner: ProjectNavigationRunner? = null
     private var destroyed = false
     private var ocrBusy = false
     private var monitoring = false
@@ -273,7 +274,7 @@ class CaptureService : Service() {
     }
 
     internal fun startCrossAppTest(): Boolean {
-        if (desktopRunner?.running == true || crossRunner?.running == true || TouchAccessibilityService.instance == null ||
+        if (projectRunner?.running == true || desktopRunner?.running == true || crossRunner?.running == true || TouchAccessibilityService.instance == null ||
             !CrossTargets.installedAndTrusted(this, CrossTargets.A) ||
             !CrossTargets.installedAndTrusted(this, CrossTargets.B)) return false
         val ticket = beginLocalDemo() ?: return false
@@ -293,7 +294,7 @@ class CaptureService : Service() {
     }
 
     internal fun startDesktopOpen(name: String): Boolean {
-        if (!DesktopNameRules.valid(name) || crossRunner?.running == true ||
+        if (!DesktopNameRules.valid(name) || projectRunner?.running == true || crossRunner?.running == true ||
             desktopRunner?.running == true || TouchAccessibilityService.instance?.scope != CrossScope.OWN) return false
         val ticket = beginLocalDemo() ?: return false
         desktopRunner?.dispose()
@@ -336,6 +337,55 @@ class CaptureService : Service() {
 
     internal fun desktopLaunchFailed() {
         desktopRunner?.stop("无法返回系统桌面", true)
+    }
+
+    internal fun startProjectNavigation(nameA: String, nameB: String): Boolean {
+        val touch = TouchAccessibilityService.instance ?: return false
+        if (!touch.hasNavigationTarget() || touch.scope != CrossScope.OWN ||
+            !DesktopNameRules.valid(nameA) || !DesktopNameRules.valid(nameB) ||
+            projectRunner?.running == true || desktopRunner?.running == true || crossRunner?.running == true) return false
+        val ticket = beginLocalDemo() ?: return false
+        projectRunner?.dispose()
+        latestPreview = null; lastOcr = ""
+        val runner = ProjectNavigationRunner(this, ticket, nameA, nameB)
+        projectRunner = runner
+        runner.start()
+        return true
+    }
+
+    internal fun copyProjectFrame(ticket: Int, desktop: Boolean, epoch: Long): Bitmap? {
+        val touch = TouchAccessibilityService.instance ?: return null
+        val good = if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
+            else touch.navigationForeground && touch.navigationEpoch == epoch
+        if (!good || !isLocalDemoActive(ticket) || frameTime < epoch || frameTime < localDemoStartedAt) return null
+        return try { frame?.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+    }
+
+    internal fun recordProjectObservation(ticket: Int, screen: Bitmap, text: String) {
+        if (!isLocalDemoActive(ticket)) return
+        latestPreview = try { screen.copy(Bitmap.Config.ARGB_8888, false) } catch (_: Exception) { null }
+        lastOcr = text
+    }
+
+    internal fun projectRetry(ticket: Int, message: String) {
+        if (isLocalDemoActive(ticket)) alarm("项目导航：" + message + "，已暂停复核", false, latestPreview, true)
+    }
+
+    internal fun endProjectNavigation(ticket: Int, message: String, failed: Boolean) {
+        if (ticket != generation || destroyed) return
+        TouchAccessibilityService.executionEnabled = false
+        if (failed) alarm("项目导航：" + message, true, latestPreview)
+        else {
+            ++generation
+            paused = false
+            monitoring = false
+            getSystemService(NotificationManager::class.java).cancel(101)
+            updateStatus(message)
+        }
+    }
+
+    internal fun projectLaunchFailed() {
+        projectRunner?.stop("系统无法打开桌面", true)
     }
 
     fun captureOnce(delayMs: Long = 5000) {
@@ -463,6 +513,7 @@ class CaptureService : Service() {
         if (projection != null) try { getSystemService(NotificationManager::class.java).notify(100, runningNotification()) } catch (_: Exception) {}
     }
     override fun onDestroy() {
+        projectRunner?.dispose(); projectRunner = null
         desktopRunner?.dispose(); desktopRunner = null
         crossRunner?.dispose(); crossRunner = null
         destroyed = true; ++generation; monitoring = false; paused = true

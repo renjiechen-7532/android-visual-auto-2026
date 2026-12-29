@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.5.0 · 桌面 OCR 启动")
+        body("0.6.0 · OCR 动态项目导航")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         title("权限与采集")
@@ -155,6 +155,12 @@ class MainActivity : Activity() {
         button("回桌面并打开软件 A") { saveNames(); startDesktopOpen(nameA.text.toString().trim()) }
         button("回桌面并打开软件 B") { saveNames(); startDesktopOpen(nameB.text.toString().trim()) }
         body("启动前请收起输入法键盘。找不到目标名称、识别重复或离开桌面，程序会停止并报警。")
+        title("单次项目导航")
+        body("当前支持：打开软件 A、识别唯一进行中的项目、进入详情、保存二维码、返回桌面并打开软件 B。只进行一次导航，不进入奖励、广告或任务提交操作。")
+        button("开始项目导航（保存二维码并打开软件 B）") {
+            saveNames()
+            confirmProjectNavigation(nameA.text.toString().trim(), nameB.text.toString().trim())
+        }
         title("真实跨应用测试")
         body("安装本版本配套的两个独立测试应用后，可以在后台实际跨应用执行截图识别、点击、长按、滑动和返回 Android 系统桌面。仅限同次构建签名的测试应用。")
         button("启动真实跨 APP 测试") { startCrossAppTest() }
@@ -379,6 +385,52 @@ class MainActivity : Activity() {
         if (s == null || !s.ready) { toast("请先开启屏幕截图授权"); return null }
         return s
     }
+    private fun confirmProjectNavigation(a: String, b: String) {
+        if (!DesktopNameRules.valid(a) || !DesktopNameRules.valid(b) ||
+            DesktopNameRules.normalized(a) == DesktopNameRules.normalized(b)) {
+            toast("请先填写不同的两个桌面名称"); return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("开始一次项目导航")
+            .setMessage("程序仅打开当前一个进行中的项目、保存二维码，再打开软件 B。你已阅读此前的第三方服务与隐私财产安全免责声明，并同意在识别到该提示时点击我已知晓。出现其他提示、奖励或安全操作时停止；不会签到、答题、观看奖励广告或提交任务。")
+            .setPositiveButton("我已阅读，开始导航") { _, _ ->
+                handler.postDelayed({ launchProjectNavigation(a, b) }, 350L)
+            }
+            .setNegativeButton("取消", null).show()
+    }
+
+    // Installed launcher identity is used only to restrict the navigation to the selected app.
+    // The position and every action target are still found from screenshots.
+    @Suppress("DEPRECATION")
+    private fun uniqueLauncherPackage(label: String): String? = try {
+        val pm = packageManager
+        val list = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+        list.filter { DesktopNameRules.normalized(it.loadLabel(pm).toString()) == DesktopNameRules.normalized(label) }
+            .map { it.activityInfo.packageName }.distinct().singleOrNull()
+    } catch (_: Exception) { null }
+
+    private fun launchProjectNavigation(a: String, b: String) {
+        if (!activityResumed || !hasWindowFocus()) { toast("请关闭键盘并返回本界面后重试"); return }
+        val s = service() ?: return
+        if (s.paused) { toast("请先人工确认恢复"); return }
+        val touch = TouchAccessibilityService.instance ?: run { toast("请开启无障碍手势服务"); return }
+        val pkg = uniqueLauncherPackage(a)
+        if (pkg == null) {
+            toast("无法唯一确认软件 A 的安装身份，请检查桌面显示名称"); return
+        }
+        if (!touch.armNavigationTarget(pkg)) {
+            toast("无法确认软件 A 的操作范围，请重新打开主程序"); return
+        }
+        if (!s.startProjectNavigation(a, b)) {
+            touch.clearNavigationTarget()
+            toast("无法开始导航，请停止其他任务并检查权限"); return
+        }
+        try {
+            startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { s.projectLaunchFailed(); toast("系统无法返回桌面") }
+    }
+
     private fun startDesktopOpen(name: String) {
         if (!DesktopNameRules.valid(name)) { toast("请先输入完整的软件名称"); return }
         val s = service() ?: return

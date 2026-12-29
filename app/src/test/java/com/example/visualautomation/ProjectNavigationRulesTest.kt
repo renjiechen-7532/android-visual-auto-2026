@@ -1,0 +1,34 @@
+package com.example.visualautomation
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class ProjectNavigationRulesTest {
+    @Test fun ignoresChangingNumbersAndUnrelatedContent() {
+        val required = listOf("推荐项目", "进行中")
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(required))
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(required +
+            listOf("项目甲", "推广人数:12345", "最新数据：昨天", "锁定", "已完成")))
+        assertEquals(ProjectPage.LIST, ProjectNavigationRules.identify(required +
+            listOf("新标题", "3219", "其他轮播图")))
+        assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("推荐项目", "锁定")))
+    }
+
+    @Test fun actionContextIsNecessary() {
+        assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("确认", "取消")))
+        assertEquals(ProjectPage.SAVE_DIALOG, ProjectNavigationRules.identify(listOf("是否保存图片", "确认")))
+        assertEquals(ProjectPage.DETAIL, ProjectNavigationRules.identify(listOf("二维码", "点击二维码保存图片或截图保存")))
+        assertEquals(ProjectPage.UNKNOWN, ProjectNavigationRules.identify(listOf("二维码")))
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(
+            listOf("我已知晓", "免责声明", "第三方服务", "隐私与财产安全")))
+        assertEquals(ProjectPage.SAVED, ProjectNavigationRules.identify(listOf("保存成功")))
+    }
+
+    @Test fun duplicateTargetAndRewardPromptDoNotLeadToClicks() {
+        assertNull(ProjectNavigationRules.exactIndex("进行中", listOf("进行中", "项目", "进行中")))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(
+            listOf("推荐项目", "进行中", "确认观看广告并完成签到", "确定")))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("支付密码", "确认")))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("保存失败")))
+    }
+}
