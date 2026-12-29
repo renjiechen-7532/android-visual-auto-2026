@@ -462,8 +462,10 @@ internal class ProjectNavigationRunner(
                 val camera=labelIn("拍摄照片"){it.centerX()<w*0.23&&it.centerY()<h*0.45}
                 if(header==null){retry("没有确认相册选择界面");return}
                 val f=visual(bmp)
-                val g=AlbumVision.grid(f,header.visualBox(),camera?.visualBox(),gridTop)
-                if(g==null){retry("未能确认当前相册网格边界");return}
+                var reason="标题或拍摄格位置异常"
+                observed += "；相册尺寸 ${w}×${h}；拍摄格文字" + if(camera==null)"未定位" else "已定位"
+                val g=AlbumVision.grid(f,header.visualBox(),camera?.visualBox(),gridTop){reason=it}
+                if(g==null){retry("相册网格定位失败，$reason");return}
                 val key=reference
                 if(key==null){stop("本次二维码视觉特征不存在",true);return}
                 val candidates=g.cells.mapNotNull{cell -> AlbumVision.signature(f,cell)?.let{cell to it}}

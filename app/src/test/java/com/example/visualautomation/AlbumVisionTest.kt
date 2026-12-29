@@ -41,6 +41,11 @@ class AlbumVisionTest {
         }
         val f=VisualFrame(w,h,p)
         val grid=AlbumVision.grid(f,VisualBox(190,50,325,85),VisualBox(15,205,110,233),null)!!
+        val title=VisualBox(190,50,325,85)
+        val noText=AlbumVision.grid(f,title,null,null)
+        assertEquals(grid,noText)
+        assertEquals(1,noText!!.cells.count { it.cy<249 && it.cx in 129..258 })
+        assertNull(AlbumVision.grid(VisualFrame(w,h,IntArray(w*h){gray}),title,null,null))
         assertFalse(grid.cells.any{it.cx<129 && it.cy<249})
         val match=AlbumVision.choose(sig(4),grid.cells.mapNotNull{c->AlbumVision.signature(f,c)?.let{c to it}})
         assertNotNull(match)

@@ -112,7 +112,8 @@ internal object AlbumVision {
     private fun mid(r:IntRange)=(r.first+r.last)/2
     data class Grid(val top:Int,val pitch:Double,val cells:List<VisualBox>)
     /** Determine grid from visible separator lines, not from screenshot count or fixed photo index. */
-    fun grid(f:VisualFrame, title:VisualBox, camera:VisualBox?, previousTop:Int?):Grid? {
+    fun grid(f:VisualFrame, title:VisualBox, camera:VisualBox?, previousTop:Int?, failure:(String)->Unit={}):Grid? {
+        fun fail(reason:String):Grid? { failure(reason); return null }
         val w=f.width;val h=f.height;val end=(h*0.965).toInt()
         if(w<320||title.top>h*0.20 || title.cx !in (w*0.25).toInt()..(w*0.75).toInt())return null
         fun rowNeutral(y:Int):Boolean {
@@ -122,12 +123,17 @@ internal object AlbumVision {
         }
         val allRows=runs(title.bottom.coerceAtLeast(0),end,::rowNeutral)
         val top=previousTop?:run {
-            val cam=camera?:return null
-            if(cam.cx>w*0.23)return null
-            // The camera tile is not a photograph. Its label must fall inside the first cell.
-            val low=maxOf(title.bottom,cam.cy-(w*0.27).toInt())
-            val high=minOf(cam.top,cam.cy-(w*0.12).toInt())
-            allRows.filter{it.last in low..high}.maxOfOrNull{it.last+1}?:return null
+            // The toolbar ends at the first thumbnail row. Camera OCR is optional.
+            val band = allRows.firstOrNull {
+                it.first <= title.bottom + w/15 && it.count() >= maxOf(2,w/160) &&
+                    it.last + 1 <= title.bottom + w/6
+            }
+            val anchored = camera?.let { cam ->
+                val low=maxOf(title.bottom,cam.cy-(w*0.27).toInt())
+                val high=minOf(cam.top,cam.cy-(w*0.12).toInt())
+                allRows.filter{it.last in low..high}.maxOfOrNull{it.last+1}
+            }
+            anchored ?: band?.let { it.last+1 } ?: return fail("未找到标题栏与首行缩略图的分界")
         }
         if(top<title.bottom||top>=end)return null
         fun colNeutral(x:Int):Boolean{
@@ -148,11 +154,15 @@ internal object AlbumVision {
             if(abs(pitch-nominal)>nominal*0.05)return@mapNotNull null
             Triple(n,pitch,seams)
         }
-        if(grids.size!=1)return null
+        if(grids.size!=1)return fail("列分隔线未唯一确定列数，候选数 ${grids.size}")
         val (n,pitch,seams)=grids.single()
         if(camera!=null && previousTop==null && (camera.cx>pitch || camera.cy<top || camera.cy>top+pitch))return null
         val borders=allRows.filter{it.first>=top-2&&it.count()<pitch*0.10}.map(::mid).toMutableList()
-        if(previousTop==null) borders.add(top-2)
+        if(previousTop==null) {
+            if (camera == null && borders.none { abs(it - (top-2) - pitch) < pitch*0.055 })
+                return fail("首行下边界与列宽不匹配")
+            borders.add(top-2)
+        }
         else if(borders.none{abs(it-top)<pitch*0.035}) {
             // top of a scrolled list may clip the previous row; do not invent a full row.
         }
@@ -164,13 +174,13 @@ internal object AlbumVision {
             val pad=maxOf(3,(pitch*0.018).toInt())
             if(next>end||y+pad<top)continue
             for(c in 0 until n){
-                if(previousTop==null&&k==0&&c==0)continue
+                if(previousTop==null&&y<top+pitch*0.5&&c==0)continue
                 val l=if(c==0)0 else seams[c-1].last+1
                 val r=if(c==n-1)w else seams[c].first
                 val b=VisualBox(l+2,y+pad,r-2,next-pad)
                 if(b.width>pitch*0.85&&b.height>pitch*0.85)cells.add(b)
             }
         }
-        return if(cells.isEmpty())null else Grid(top,pitch,cells)
+        return if(cells.isEmpty())fail("未找到完整方形缩略图行") else Grid(top,pitch,cells)
     }
 }
