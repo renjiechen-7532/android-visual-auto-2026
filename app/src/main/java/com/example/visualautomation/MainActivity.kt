@@ -98,7 +98,7 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.8.2 · OCR 动态扫码导航与诊断")
+        body("0.8.3 · OCR 动态扫码导航与诊断")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
         button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }

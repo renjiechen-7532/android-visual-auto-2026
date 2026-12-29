@@ -8,14 +8,16 @@ internal enum class ProjectPage(val label: String) {
 }
 internal data class NoticeEvidence(
     val title: Boolean, val button: Boolean, val disclaimer: Boolean,
-    val thirdParty: Boolean, val safety: Boolean, val distinctivePhrase: Boolean
+    val thirdParty: Boolean, val safety: Boolean, val distinctivePhrase: Boolean,
+    val buttonReadings: List<String> = emptyList()
 ) {
     private val contextCount get() = listOf(disclaimer, thirdParty, safety).count { it }
     val possible get() = title || button || distinctivePhrase || contextCount >= 2
     val recognized get() = button && ((title && (distinctivePhrase || disclaimer || thirdParty)) || contextCount == 3)
     fun summary(): String {
         fun flag(v: Boolean) = if (v) "已识别" else "未识别"
-        return "温馨提示：${flag(title)}；我已知晓：${flag(button)}；" +
+        val readings = if (buttonReadings.isEmpty()) "" else "（OCR：${buttonReadings.joinToString("、")}）"
+        return "温馨提示：${flag(title)}；我已知晓：${flag(button)}$readings；" +
             "免责声明：${flag(disclaimer)}；第三方服务：${flag(thirdParty)}；隐私/财产安全：${flag(safety)}；" +
             "特征句：${flag(distinctivePhrase)}"
     }
@@ -33,26 +35,30 @@ internal object ProjectNavigationRules {
         val text = joined(lines)
         val labels = (lines + elements).map(DesktopNameRules::normalized)
         fun has(s: String) = text.contains(s)
-        val exactButton = "我已知晓" in labels
+        val exactButtons = labels.filter { actionLabelMatches("我已知晓", it) }.distinct()
         return NoticeEvidence(
             title = "温馨提示" in labels,
-            button = exactButton || has("我已知晓"),
+            button = exactButtons.isNotEmpty(),
             disclaimer = has("免责声明"),
             thirdParty = has("第三方") && (has("广告服务") || has("第三方服务")),
             safety = has("隐私") || has("财产安全"),
             distinctivePhrase = has("第三方提供的广告服务") || has("浏览视频前请仔细阅读以下免责") ||
-                has("注意保护您的隐私与财产安全")
+                has("注意保护您的隐私与财产安全"),
+            buttonReadings = exactButtons
         )
     }
     fun noticeBodyLine(s: String): Boolean {
         val t = DesktopNameRules.normalized(s)
         return listOf("免责声明", "第三方", "广告服务", "隐私", "财产安全", "请仔细阅读").any { t.contains(it) }
     }
-    /** Only this known badge may have a spurious surrounding bracket. Never match substrings. */
+    /** Narrow, action-specific OCR aliases; no substring matching or global character replacement. */
     fun actionLabelMatches(expected: String, observed: String): Boolean {
         val key = DesktopNameRules.normalized(expected)
         val value = DesktopNameRules.normalized(observed)
         if (key == "进行中") return value.trim { it in "()（）[]【】〔〕「」﹙﹚" } == key
+        // Confirmed by device report: ML Kit confused 已 with 己 in this one label.
+        // The caller still requires the known disclaimer context, unique box and geometry.
+        if (key == "我已知晓") return value == key || value == "我己知晓"
         return value == key
     }
     fun identify(lines: List<String>, elements: List<String> = emptyList()): ProjectPage {

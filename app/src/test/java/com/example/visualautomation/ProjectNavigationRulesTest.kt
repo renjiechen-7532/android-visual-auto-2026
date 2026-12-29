@@ -41,6 +41,30 @@ class ProjectNavigationRulesTest {
         assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("支付密码", "确认")))
         assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("保存失败")))
     }
+    @Test fun disclaimerRecognizesObservedJiYiOcrSubstitution() {
+        // Sanitized excerpts from the device's failed OCR report, including mixed background.
+        val report = listOf("畅游时代", "科技创想", "温馨提示",
+            "您即将进入第三方提供的广告服务,请勿轻易相信抽奖/",
+            "付费等信息,谨慎判断。注意保护您的隐私与财产安全,广",
+            "告一律不构成畅游时代消费投资与建议。",
+            "浏览视频前靖仔细阅读以下免责声明",
+            "广告內容由广告商提供,相关产品、服务将由第三方广告 商家",
+            "承担。用户在游览广告时消费的产品或服务,请务必 保存商家",
+            "屏幕共享中", "我己知晓", "(锁定", "消息 慈善")
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(report))
+        assertTrue(ProjectNavigationRules.notice(report).button)
+        assertTrue(ProjectNavigationRules.notice(report).summary().contains("OCR：我己知晓"))
+        assertTrue(ProjectNavigationRules.actionLabelMatches("我已知晓", "我己知晓"))
+        assertTrue(ProjectNavigationRules.actionLabelMatches("我已知晓", "我 己 知 晓"))
+        assertEquals(report.indexOf("我己知晓"), ProjectNavigationRules.exactIndex("我已知晓", report))
+        assertNull(ProjectNavigationRules.exactIndex("我已知晓", listOf("我已知晓", "我己知晓")))
+        assertFalse(ProjectNavigationRules.actionLabelMatches("我已知晓", "我己知晓并同意支付"))
+        assertFalse(ProjectNavigationRules.actionLabelMatches("我已知晓", "我不知道"))
+        assertEquals(ProjectPage.NOTICE_INCOMPLETE, ProjectNavigationRules.identify(listOf("我己知晓")))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(report + "确认支付"))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(report + "观看激励视频完成"))
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(report - "我己知晓", listOf("我己知晓")))
+    }
     @Test fun disclaimerOnlyRequiresRelevantEvidence() {
         val list = listOf("推荐项目", "进行中", "最新数据：2026-12-29")
         assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(list +
