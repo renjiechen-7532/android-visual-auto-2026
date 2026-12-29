@@ -98,9 +98,11 @@ class MainActivity : Activity() {
         root.addView(TextView(this).apply {
             text = "视觉自动化"; textSize = 27f; setTextColor(Color.rgb(13, 36, 66))
         })
-        body("0.7.0 · OCR 动态扫码导航")
+        body("0.8.0 · OCR 动态扫码导航与诊断")
         status = body(CaptureService.lastStatus).apply { textSize = 17f }
         info = body("")
+        button("查看最近一次报警（原因与识别证据）") { showDiagnosticReport() }
+        body("同一异常只响一次，复核时不点击未确认的目标。可查看、复制诊断报告。")
         title("权限与采集")
         button("一键检查并申请权限") { showPermissionGuide(0) }
         button("开启通知权限") { openNotificationPermission(false) }
@@ -527,9 +529,44 @@ class MainActivity : Activity() {
         } else toast("未获得截图授权，可以稍后主动重新申请")
         if (fromGuide && resultCode == RESULT_OK) toast("已确认截图授权；请查看主界面的运行状态")
     }
+    private fun showDiagnosticReport() {
+        val report = CaptureService.lastDiagnostic.ifBlank {
+            try {
+                java.io.File(filesDir, "last_anomaly.txt").readText()
+            } catch (_: Exception) { "" }
+        }
+        if (report.isBlank()) { toast("暂无报警记录"); return }
+        val contents = TextView(this).apply {
+            text = report; textSize = 14f; setTextIsSelectable(true)
+            setPadding(dp(18), dp(12), dp(18), dp(12))
+        }
+        val scroll = ScrollView(this).apply { addView(contents) }
+        AlertDialog.Builder(this).setTitle("最近一次报警诊断").setView(scroll)
+            .setNeutralButton("复制诊断报告") { _, _ ->
+                val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("报警诊断", report))
+                toast("诊断报告已复制")
+            }
+            .setPositiveButton("关闭", null).show()
+    }
+
+    private fun openDiagnosticFromIntent() {
+        if (intent?.action == CaptureService.ACTION_VIEW_DIAGNOSTIC) {
+            intent.action = null
+            handler.post { if (!isFinishing) showDiagnosticReport() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (activityResumed) openDiagnosticFromIntent()
+    }
+
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        openDiagnosticFromIntent()
         handler.removeCallbacks(refresh); handler.post(refresh)
         if (firstGuide) {
             firstGuide = false

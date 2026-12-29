@@ -30,6 +30,13 @@ internal class ProjectNavigationRunner(
     private var deadline = 0L
     private var changedAt = 0L
     private var failures = 0
+    private var observed = "尚未取得当前页面的有效截图"
+    private var evidence = ""
+    private var lastTransient: TransientScreen? = null
+    private var lastAction = "尚未执行手势"
+    private var lastFrameState = ""
+    private var lastFailure = ""
+    private var lastInspectedStamp = -1L
     private val scanWechat = DesktopNameRules.normalized(nameB) == "扫一扫"
     private var reference: DoubleArray? = null
     private var gridTop: Int? = null
@@ -50,34 +57,92 @@ internal class ProjectNavigationRunner(
     private fun move(next: Stage, prior: ProjectPage? = null) {
         stage = next; previous = prior; failures = 0
         changedAt = SystemClock.elapsedRealtime()
-        deadline = changedAt + 18000L
+        deadline = changedAt + (if (allowsStartupWait(next)) 35000L else 18000L)
+        observed = "正在等待动作后的新截图"
+        evidence = ""; lastTransient = null; lastFrameState = ""; lastFailure = ""; lastInspectedStamp = -1L
+        service.setProjectSampling(ticket, if (next == Stage.SAVED || next == Stage.SAVE_DIALOG) 350L else 1000L)
     }
-    private fun secondaryStage(): Boolean = stage in setOf(Stage.SCANNER, Stage.ALBUM, Stage.MINI_HOME,
+    private fun allowsStartupWait(s: Stage) = s in setOf(Stage.LIST, Stage.OPENING, Stage.SCANNER, Stage.MINI_HOME, Stage.MINI_LEVELS, Stage.MINI_PROFILE)
+    private fun stageLabel(): String = when (stage) {
+        Stage.HOME_A -> "打开软件 A"
+        Stage.LIST -> "进入软件 A，寻找当前项目"
+        Stage.OPENING -> "点击进行中的项目，处理免责声明"
+        Stage.DETAIL -> "等待二维码任务详情"
+        Stage.SAVE_DIALOG -> "等待保存二维码确认弹窗"
+        Stage.SAVED -> "核实二维码保存结果"
+        Stage.HOME_B -> "返回桌面并打开软件 B"
+        Stage.B_LAUNCHED -> "核实软件 B 启动"
+        Stage.SCANNER -> "等待扫一扫相机页"
+        Stage.ALBUM -> "在相册查找本次二维码"
+        Stage.MINI_HOME -> "等待小程序并判断界面类型"
+        Stage.MINI_LEVELS -> "成语型：定位登录按钮"
+        Stage.MINI_PROFILE -> "答题型：定位登录按钮"
+        Stage.LOGIN -> "判断编号输入框"
+        Stage.LOGIN_MENU -> "寻找粘贴菜单"
+        Stage.LOGIN_VERIFY -> "核对已粘贴编号"
+        Stage.LOGIN_DONE -> "核对编号确认后的页面"
+    }
+    private fun expectedTarget(): String = when(stage) {
+        Stage.HOME_A -> "桌面唯一软件名称：$nameA"
+        Stage.LIST -> "推荐项目标题及唯一进行中标签"
+        Stage.OPENING -> "已知温馨提示中的「我已知晓」，或已打开的二维码详情"
+        Stage.DETAIL -> "二维码标签、保存说明和可定位图像"
+        Stage.SAVE_DIALOG -> "「是否保存图片」及唯一确认按钮"
+        Stage.SAVED -> "明确的「保存成功」提示"
+        Stage.HOME_B -> "桌面唯一软件名称：$nameB"
+        Stage.B_LAUNCHED -> "离开系统桌面"
+        Stage.SCANNER -> "我的二维码、扫一扫及右下图片按钮"
+        Stage.ALBUM -> "所有图片、有效网格及唯一匹配本次二维码"
+        Stage.MINI_HOME -> "成语型开始界面或答题型导航界面"
+        Stage.MINI_LEVELS -> "关卡选择页面及登录按钮"
+        Stage.MINI_PROFILE -> "答题型个人页及登录按钮"
+        Stage.LOGIN -> "编号标签及相应确定/保存按钮"
+        Stage.LOGIN_MENU -> "编号输入区的唯一粘贴菜单"
+        Stage.LOGIN_VERIFY -> "编号内容与本次输入完全一致"
+        Stage.LOGIN_DONE -> "编号表单退出后的已知页面"
+    }
+    private fun failureContext(): FailureContext = FailureContext(
+        stageLabel(), expectedTarget(), observed + (if (lastFrameState.isBlank()) "" else "；$lastFrameState"),
+        "最近动作：$lastAction\n" + evidence,
+        if (failures == 0) "直接暂停（未发送未经确认的手势）" else "第 ${failures.coerceAtMost(3)} 次识别失败；最多复核 2 次"
+    )
+    internal fun secondaryStage(): Boolean = stage in setOf(Stage.SCANNER, Stage.ALBUM, Stage.MINI_HOME,
         Stage.MINI_LEVELS, Stage.MINI_PROFILE, Stage.LOGIN, Stage.LOGIN_MENU, Stage.LOGIN_VERIFY, Stage.LOGIN_DONE)
 
     private fun alive() = running && service.isLocalDemoActive(ticket) && TouchAccessibilityService.instance != null
-    private fun schedule(ms: Long = 850L) { if (running) handler.postDelayed({ inspect() }, ms) }
+    private fun schedule(ms: Long = if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 500L else 1350L) { if (running) handler.postDelayed({ inspect() }, ms) }
 
     private fun inspect() {
         if (!alive()) { stop("截图或手势服务不可用", true); return }
         val touch = TouchAccessibilityService.instance ?: run { stop("手势服务断开", true); return }
         val now = SystemClock.elapsedRealtime()
         if (stage == Stage.B_LAUNCHED) {
+            observed = "当前前台范围：" + touch.scope.name
             if (touch.scope != CrossScope.HOME && touch.scope != CrossScope.UNKNOWN) {
                 stop("二维码保存后已发送软件 B 的桌面启动点击；请确认已进入扫一扫。")
             } else if (now >= deadline) stop("未确认软件 B 已离开桌面，请检查屏幕", true)
             else schedule()
             return
         }
-        if (now >= deadline) { stop("页面没有在限定时间内转换，请人工检查", true); return }
+        if (now >= deadline) {
+            val reason = when {
+                lastTransient != null -> "${lastTransient!!.label}未在 35 秒等待上限内自行退出，请人工处理"
+                lastFailure.isNotBlank() -> "等待当前目标超时：$lastFailure"
+                lastFrameState.isNotBlank() -> "等待新截图超时：$lastFrameState"
+                else -> "没有确认预期页面，等待已超时"
+            }
+            stop(reason, true); return
+        }
         val desktop = stage == Stage.HOME_A || stage == Stage.HOME_B
         if (desktop && touch.scope != CrossScope.HOME) {
+            observed = "前台不是系统桌面（${touch.scope.name}）"
             if (now - changedAt > 3500L && !touch.navigationForeground && touch.scope != CrossScope.OWN)
                 stop("未处于系统桌面，拒绝手势", true)
             else schedule()
             return
         }
         if (!desktop && !touch.navigationForeground) {
+            observed = "前台不属于已选应用（${touch.scope.name}）"
             if (now - changedAt > 3500L && touch.scope != CrossScope.HOME)
                 stop("未进入已选应用或已离开该应用，拒绝手势", true)
             else schedule()
@@ -85,8 +150,11 @@ internal class ProjectNavigationRunner(
         }
         val epoch = if (desktop) touch.scopeChangedAt else touch.navigationEpoch
         val frameStamp = service.projectFrameStamp()
+        if (frameStamp == lastInspectedStamp) { lastFrameState = "尚未收到更新的屏幕帧"; schedule(); return }
         val bmp = service.copyProjectFrame(ticket, desktop, epoch, changedAt)
-        if (bmp == null) { schedule(); return }
+        if (bmp == null) { lastFrameState = "没有动作后且属于预期窗口的有效截图"; schedule(); return }
+        lastInspectedStamp = frameStamp
+        lastFrameState = ""
         val w = bmp.width; val h = bmp.height
         recognizer.process(InputImage.fromBitmap(bmp, 0))
             .addOnSuccessListener { result ->
@@ -98,37 +166,99 @@ internal class ProjectNavigationRunner(
                     // Album images and account numbers are not persisted as debug screenshots.
                     if (!secondaryStage()) service.recordProjectObservation(ticket, bmp, result.text)
                     val lines = result.textBlocks.flatMap { it.lines }
+                    val lineText = lines.map { it.text }
+                    val elementText = lines.flatMap { it.elements.map { e->e.text } }
+                    // Never record private album/clipboard/account-number text in diagnostics.
+                    val safeLabels = listOf("扫一扫","我的二维码","所有图片","拍摄照片","开始游戏","关卡选择","答题卡","登录",
+                        "答题","您的编号","你的编号","保存","确定","粘贴","取消","加载中","广告","跳过","保存成功","登录成功")
+                    evidence = if (secondaryStage())
+                        "OCR 文字行：${lines.size}；识别到的相关标签：" +
+                            safeLabels.filter { label -> (lineText+elementText).any { DesktopNameRules.normalized(it)==label } }.joinToString("、").ifBlank { "无" } +
+                            "（相册与编号文本不记录）"
+                        else result.text.take(2200).let { if(loginNumber.isNotBlank()) it.replace(loginNumber,"[编号已隐藏]") else it }
+                    observed = if (lines.isEmpty()) "OCR 未返回文字" else "OCR 返回 ${lines.size} 行文字"
                     if (desktop) {
                         val name = if (stage == Stage.HOME_A) nameA else nameB
-                        val box = exactBox(name, lines)
-                        if (box == null) { retry("桌面应用名称未能唯一识别"); return@addOnSuccessListener }
+                        val boxes = exactBoxes(name, lines)
+                        observed += "；目标「$name」匹配 ${boxes.size} 处"
+                        val box = boxes.singleOrNull()
+                        if (box == null) { retry(if(boxes.isEmpty()) "桌面没有识别到指定应用名称" else "桌面应用名称匹配重复，无法唯一定位"); return@addOnSuccessListener }
                         val next = if (stage == Stage.HOME_A) Stage.LIST else if (scanWechat) Stage.SCANNER else Stage.B_LAUNCHED
                         if (next == Stage.SCANNER && !touch.switchNavigationTargetAtHome("com.tencent.mm", epoch)) {
                             stop("软件 B 前台范围切换失败", true); return@addOnSuccessListener
                         }
                         gesture(box, w, h, true, epoch, false, next, null)
                     } else {
-                        val visibleText = lines.flatMap { line -> listOf(line.text) + line.elements.map { it.text } }
+                        val visibleText = lineText + elementText
                         if (secondaryStage()) {
+                            val miniPage = MiniNavigationRules.identify(visibleText)
+                            val known = when(stage) {
+                                Stage.SCANNER -> exactBox("扫一扫",lines)!=null && exactBox("我的二维码",lines)!=null
+                                Stage.ALBUM -> exactBox("所有图片",lines)!=null
+                                else -> miniPage != MiniPage.UNKNOWN
+                            }
+                            observed += "；识别页面：" + when (stage) {
+                                Stage.SCANNER -> if (known) "扫一扫" else "未确认扫一扫"
+                                Stage.ALBUM -> if (known) "相册" else "未确认相册"
+                                else -> miniPage.name
+                            }
+                            if (waitForTransient(visibleText, !known)) return@addOnSuccessListener
+                            clearTransient()
                             processSecondary(visibleText, lines, bmp, epoch, frameStamp)
                         } else {
-                            val page = ProjectNavigationRules.identify(visibleText)
+                            val page = ProjectNavigationRules.identify(lineText, elementText)
+                            observed += "；页面：${page.label}"
+                            if (page == ProjectPage.NOTICE || page == ProjectPage.NOTICE_INCOMPLETE || stage == Stage.OPENING) {
+                                val n = ProjectNavigationRules.notice(lineText, elementText)
+                                evidence = n.summary() + "\n\n" + evidence
+                            }
+                            if (page == ProjectPage.BLOCKED) {
+                                stop("识别到需人工处理的提示：" + (ProjectNavigationRules.blockingKeyword(lineText) ?: "安全或奖励相关文字"), true)
+                                return@addOnSuccessListener
+                            }
+                            if (page in setOf(ProjectPage.UNKNOWN, ProjectPage.LIST) && waitForTransient(visibleText, page == ProjectPage.UNKNOWN)) return@addOnSuccessListener
+                            clearTransient()
                             processProjectPage(page, lines, bmp, w, h, epoch)
                         }
                     }
                 } finally { bmp.recycle() }
             }
-            .addOnFailureListener {
+            .addOnFailureListener { error ->
                 bmp.recycle()
-                if (alive() && sameScope(desktop, epoch)) retry("OCR 识别失败")
+                observed = "OCR 引擎未返回有效结果"
+                evidence = "识别引擎错误：" + error.javaClass.simpleName
+                if (alive() && sameScope(desktop, epoch)) retry("OCR 引擎识别失败：" + error.javaClass.simpleName)
                 else if (running) stop("截图或窗口不可用", true)
             }
     }
 
+    private fun waitForTransient(lines: List<String>, allowLoading: Boolean): Boolean {
+        if (!allowsStartupWait(stage)) return false
+        val kind = NavigationTransientRules.identify(lines) ?: return false
+        if (kind == TransientScreen.LOADING && !allowLoading) return false
+        lastTransient = kind
+        observed = kind.label + "（等待页面自行转换，不执行任何点击）"
+        service.setProjectSampling(ticket, 1800L)
+        if (SystemClock.elapsedRealtime() >= deadline) { stop("${kind.label}超过等待上限，请人工处理", true); return true }
+        service.crossStatus(ticket, "识别到${kind.label}，等待自行转换；不点击、不报警")
+        schedule(3000L)
+        return true
+    }
+
+    private fun clearTransient() {
+        if (lastTransient != null) {
+            lastTransient = null
+            service.setProjectSampling(ticket, if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 350L else 1000L)
+        }
+    }
+
     private fun processProjectPage(page: ProjectPage, lines: List<Text.Line>, bitmap: Bitmap, w: Int, h: Int, epoch: Long) {
         if (page == ProjectPage.BLOCKED) { stop("出现非导航操作或安全提示，请人工处理", true); return }
-        if (page == previous && !(stage == Stage.SAVED && page == ProjectPage.SAVED)) {
-            schedule(); return
+        if (page == previous && stage != Stage.DETAIL && !(stage == Stage.SAVED && page == ProjectPage.SAVED)) {
+            if (stage == Stage.OPENING && SystemClock.elapsedRealtime()-changedAt >= 5500L)
+                retry("点击项目后仍只识别到下方项目列表，未确认新弹窗或详情")
+            else schedule()
+            return
         }
         when (stage) {
             Stage.LIST -> {
@@ -142,14 +272,24 @@ internal class ProjectNavigationRunner(
             }
             Stage.OPENING -> when (page) {
                 ProjectPage.NOTICE -> {
-                    val box = exactBox("我已知晓", lines)
-                    if (box == null) retry("已知晓按钮不唯一")
+                    val boxes = exactBoxes("我已知晓", lines)
+                    observed += "；确认按钮匹配 ${boxes.size} 处"
+                    val box = boxes.singleOrNull()
+                    if (box == null) retry(if (boxes.isEmpty()) "已识别免责声明，但无法精确定位我已知晓按钮"
+                        else "我已知晓按钮出现多个匹配")
+                    else if (!noticeGeometry(box, lines, w, h)) retry("已找到我已知晓，但未确认它与已知免责声明处于同一弹窗")
                     else gesture(box, w, h, false, epoch, false, Stage.DETAIL, page)
                 }
+                ProjectPage.NOTICE_INCOMPLETE -> retry("识别到疑似温馨提示，但按钮文字或必要正文线索不足；详细缺失项见报告")
                 ProjectPage.DETAIL -> codeAction(lines, bitmap, w, h, epoch)
                 else -> unknownOrUnexpected(page, "预期已阅读的提示或任务详情")
             }
             Stage.DETAIL -> {
+                if(page == ProjectPage.NOTICE || page == ProjectPage.NOTICE_INCOMPLETE) {
+                    // Confirmation has already been dispatched: never press the same acknowledgement twice.
+                    if (SystemClock.elapsedRealtime()-changedAt < 3000L) schedule()
+                    else retry("已经发送我已知晓点击，但提示仍在屏幕上，未进入二维码详情"); return
+                }
                 if (page != ProjectPage.DETAIL) { unknownOrUnexpected(page, "预期二维码详情"); return }
                 codeAction(lines, bitmap, w, h, epoch)
             }
@@ -173,24 +313,49 @@ internal class ProjectNavigationRunner(
     }
 
     private fun unknownOrUnexpected(page: ProjectPage, message: String) {
-        if (page == ProjectPage.UNKNOWN) retry(message + "，没有获得必要的动作目标")
+        if (page == ProjectPage.UNKNOWN && allowsStartupWait(stage) && SystemClock.elapsedRealtime()-changedAt < 5000L) schedule()
+        else if (page == ProjectPage.UNKNOWN || page == ProjectPage.NOTICE_INCOMPLETE) retry(message + "，没有获得必要的动作目标")
         else stop(message + "，当前页面不符", true)
     }
 
-    private fun exactBox(text: String, lines: List<Text.Line>): Rect? {
+    private fun exactBox(text: String, lines: List<Text.Line>): Rect? = exactBoxes(text, lines).singleOrNull()
+
+    private fun exactBoxes(text: String, lines: List<Text.Line>): List<Rect> {
         val key = DesktopNameRules.normalized(text)
         val candidates = lines.flatMap { line ->
             if (DesktopNameRules.normalized(line.text) == key) listOfNotNull(line.boundingBox)
             else line.elements.filter { DesktopNameRules.normalized(it.text) == key }.mapNotNull { it.boundingBox }
         }
-        return candidates.singleOrNull()
+        return candidates.distinct()
+    }
+
+    private fun noticeGeometry(button: Rect, lines: List<Text.Line>, w: Int, h: Int): Boolean {
+        val titles = exactBoxes("温馨提示", lines)
+        if (titles.size > 1 || !validBox(button, w, h)) return false
+        if (button.centerX() !in (w*0.24).toInt()..(w*0.76).toInt() ||
+            button.centerY() !in (h*0.33).toInt()..(h*0.92).toInt()) return false
+        val top = titles.singleOrNull()?.let {
+            if (it.centerX() !in (w*0.2).toInt()..(w*0.8).toInt() || it.bottom >= button.top) return false
+            it.bottom
+        } ?: (button.top-h*0.5).toInt().coerceAtLeast(0)
+        return lines.any { line ->
+            val b = line.boundingBox
+            b != null && b.centerY() > top && b.centerY() < button.top &&
+                b.right > w*0.12 && b.left < w*0.88 && ProjectNavigationRules.noticeBodyLine(line.text)
+        }
     }
 
     private fun codeAction(lines: List<Text.Line>, bmp: Bitmap, w: Int, h: Int, epoch: Long) {
         val label = exactBox("二维码", lines)
         val hint = lines.filter { ProjectNavigationRules.isCodeHint(it.text) }.singleOrNull()?.boundingBox
         val code = if (label != null && hint != null) codeBounds(bmp, label, hint) else null
-        if (code == null) { retry("未能在两个文字锚点之间确认独立的图像区域"); return }
+        if (code == null) {
+            retry(when {
+                label==null -> "未唯一识别到二维码标签"
+                hint==null -> "未唯一识别到二维码保存说明"
+                else -> "已识别两个文字锚点，但之间没有通过图像区域校验"
+            }); return
+        }
         if(scanWechat) {
             reference = AlbumVision.signature(visual(bmp), VisualBox(code.left,code.top,code.right,code.bottom))
             if(reference==null){retry("二维码图像特征不清晰，不能可靠匹配相册");return}
@@ -338,9 +503,7 @@ internal class ProjectNavigationRunner(
                     }
                     else -> {
                         // Known startup/loading pages may transition automatically; never click advertisements.
-                        val waiting=text.any{it.contains("加载")||it.contains("正在识别")||it.contains("所有图片")} ||
-                            (text.any{it.contains("广告")}&&text.any{it.contains("跳过")})
-                        if(stage==Stage.MINI_HOME && waiting && SystemClock.elapsedRealtime()-changedAt<9000L)schedule()
+                        if(allowsStartupWait(stage) && SystemClock.elapsedRealtime()-changedAt<5000L)schedule()
                         else retry("无法识别已知的小程序导航页面")
                     }
                 }
@@ -417,6 +580,8 @@ internal class ProjectNavigationRunner(
         if (!alive() || !sameScope(desktop, epoch) || !validBox(box, w, h) || !service.recoverLocalDemo(ticket)) {
             stop("动作前安全校验未通过", true); return
         }
+        lastAction = stageLabel() + " → " + (if(longPress) "长按" else "单击") +
+            "（截图定位于 ${box.centerX()}, ${box.centerY()}）"
         move(next, prior)
         service.crossStatus(ticket, when (next) {
             Stage.LIST -> "正在打开软件 A，等待推荐项目"
@@ -441,7 +606,7 @@ internal class ProjectNavigationRunner(
             TouchAccessibilityService.executionEnabled = false
             if (running) {
                 if (!ok) stop("系统手势失败或取消", true)
-                else schedule(850)
+                else schedule(if(stage==Stage.SAVED || stage==Stage.SAVE_DIALOG) 500L else 1350L)
             }
         }
         if (desktop) touch.desktopLabelTap(box.exactCenterX(), box.exactCenterY(), epoch, done)
@@ -453,6 +618,7 @@ internal class ProjectNavigationRunner(
         if (!alive() || !sameScope(false, epoch) || !service.recoverLocalDemo(ticket)) {
             stop("保存后窗口校验未通过", true); return
         }
+        lastAction = "确认保存成功后返回系统桌面"
         move(Stage.HOME_B)
         service.crossStatus(ticket, "识别到保存成功，返回桌面并准备打开软件 B")
         TouchAccessibilityService.executionEnabled = true
@@ -463,21 +629,25 @@ internal class ProjectNavigationRunner(
 
     private fun retry(message: String) {
         TouchAccessibilityService.executionEnabled = false
+        lastFailure = message
         if (++failures >= 3) { stop(message + "；连续三次失败", true); return }
-        service.projectRetry(ticket, message)
-        schedule(1300L)
+        service.projectRetry(ticket, message, failureContext(), secondaryStage())
+        schedule(2300L)
     }
 
     fun stop(message: String, failed: Boolean = false) {
         if (!running) return
+        val context = failureContext()
+        val privateScreen = secondaryStage()
         running = false
+        service.setProjectSampling(ticket, 1000L)
         handler.removeCallbacksAndMessages(null)
         TouchAccessibilityService.executionEnabled = false
         reference=null
         loginNumber=""
         pendingThumbnail=null
         TouchAccessibilityService.instance?.clearNavigationTarget()
-        service.endProjectNavigation(ticket, message, failed)
+        service.endProjectNavigation(ticket, message, failed, context, privateScreen)
     }
 
     fun dispose() {

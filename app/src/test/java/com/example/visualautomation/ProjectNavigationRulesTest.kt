@@ -31,4 +31,19 @@ class ProjectNavigationRulesTest {
         assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("支付密码", "确认")))
         assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(listOf("保存失败")))
     }
+    @Test fun disclaimerOnlyRequiresRelevantEvidence() {
+        val list = listOf("推荐项目", "进行中", "最新数据：2026-12-29")
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(list +
+            listOf("温馨提示", "浏览视频前请仔细阅读以下免责声明", "我已知晓")))
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(list +
+            listOf("温馨提示", "您即将进入第三方提供的", "广告服务", "我已知晓")))
+        assertEquals(ProjectPage.NOTICE, ProjectNavigationRules.identify(list +
+            listOf("浏览视频前请仔细阅读以下免责", "声明"), listOf("温馨提示", "我已知晓")))
+        assertEquals(ProjectPage.NOTICE_INCOMPLETE, ProjectNavigationRules.identify(list +
+            listOf("温馨提示", "免责声明")))
+        assertEquals(ProjectPage.NOTICE_INCOMPLETE, ProjectNavigationRules.identify(list +
+            listOf("我已知晓")))
+        assertEquals(ProjectPage.BLOCKED, ProjectNavigationRules.identify(list +
+            listOf("温馨提示", "免责声明", "我已知晓", "确认支付")))
+    }
 }

@@ -44,6 +44,9 @@ class CaptureService : Service() {
         const val EXTRA_RESULT_DATA = "projection_result_data"
         const val ACTION_PAUSE = "com.example.visualautomation.PAUSE"
         const val ACTION_RESUME = "com.example.visualautomation.RESUME"
+        const val ACTION_VIEW_DIAGNOSTIC = "com.example.visualautomation.VIEW_DIAGNOSTIC"
+        @Volatile var lastDiagnostic = ""
+            private set
         const val ACTION_STOP = "com.example.visualautomation.STOP"
         @Volatile var instance: CaptureService? = null
             private set
@@ -62,6 +65,8 @@ class CaptureService : Service() {
     private var recognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     private var frame: Bitmap? = null
     private var frameTime = 0L
+    private var projectSamplingMs = 1000L
+    private val alarmEpisode = AlarmEpisode()
     private var lastImageTime = 0L
     private var width = 0
     private var height = 0
@@ -113,8 +118,9 @@ class CaptureService : Service() {
         instance = this
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel("capture", "运行状态", NotificationManager.IMPORTANCE_LOW))
-        val alert = NotificationChannel("alerts", "识别异常", NotificationManager.IMPORTANCE_HIGH)
-        alert.enableVibration(true)
+        val alert = NotificationChannel("alerts_diagnostics_v1", "识别异常与原因", NotificationManager.IMPORTANCE_HIGH)
+        alert.setSound(null, null)
+        alert.enableVibration(false)
         manager.createNotificationChannel(alert)
         val filter = IntentFilter().apply { addAction(ACTION_PAUSE); addAction(ACTION_RESUME); addAction(Intent.ACTION_SCREEN_OFF) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -171,7 +177,7 @@ class CaptureService : Service() {
                         frameCount++
                         val now = SystemClock.elapsedRealtime()
                         lastImageTime = now
-                        if (now - frameTime < 700 && frame != null) return@use
+                        if (now - frameTime < projectSamplingMs && frame != null) return@use
                         val plane = im.planes[0]
                         val w0 = im.width
                         val h0 = im.height
@@ -228,6 +234,8 @@ class CaptureService : Service() {
         if (!screenUsable() || severe || paused) return null
         monitoring = false
         failures = 0
+        alarmEpisode.recover()
+        projectSamplingMs = 1000L
         TouchAccessibilityService.executionEnabled = false
         localDemoStartedAt = SystemClock.elapsedRealtime()
         val ticket = ++generation
@@ -253,6 +261,7 @@ class CaptureService : Service() {
         if (!isLocalDemoActive(ticket)) return false
         if (paused) {
             paused = false
+            alarmEpisode.recover()
             getSystemService(NotificationManager::class.java).cancel(101)
             updateStatus("离线手势演练恢复")
         }
@@ -267,6 +276,7 @@ class CaptureService : Service() {
         } else {
             ++generation
             paused = false
+            alarmEpisode.recover()
             monitoring = false
             getSystemService(NotificationManager::class.java).cancel(101)
             updateStatus(result)
@@ -329,6 +339,7 @@ class CaptureService : Service() {
         else {
             ++generation
             paused = false
+            alarmEpisode.recover()
             monitoring = false
             getSystemService(NotificationManager::class.java).cancel(101)
             updateStatus(message)
@@ -355,6 +366,10 @@ class CaptureService : Service() {
 
     internal fun projectFrameStamp() = frameTime
 
+    internal fun setProjectSampling(ticket: Int, millis: Long) {
+        if (ticket == generation && !destroyed) projectSamplingMs = millis.coerceIn(350L, 3000L)
+    }
+
     internal fun copyProjectFrame(ticket: Int, desktop: Boolean, epoch: Long, notBefore: Long): Bitmap? {
         val touch = TouchAccessibilityService.instance ?: return null
         val good = if (desktop) touch.scope == CrossScope.HOME && touch.scopeChangedAt == epoch
@@ -369,17 +384,19 @@ class CaptureService : Service() {
         lastOcr = text
     }
 
-    internal fun projectRetry(ticket: Int, message: String) {
-        if (isLocalDemoActive(ticket)) alarm("项目导航：" + message + "，已暂停复核", false, latestPreview, true)
+    internal fun projectRetry(ticket: Int, message: String, context: FailureContext, privateScreen: Boolean) {
+        if (isLocalDemoActive(ticket)) alarm("项目导航：" + message + "，已暂停复核", false, if (privateScreen) null else latestPreview, true, context, privateScreen)
     }
 
-    internal fun endProjectNavigation(ticket: Int, message: String, failed: Boolean) {
+    internal fun endProjectNavigation(ticket: Int, message: String, failed: Boolean, context: FailureContext, privateScreen: Boolean) {
         if (ticket != generation || destroyed) return
         TouchAccessibilityService.executionEnabled = false
-        if (failed) alarm("项目导航：" + message, true, latestPreview)
+        projectSamplingMs = 1000L
+        if (failed) alarm("项目导航：" + message, true, if (privateScreen) null else latestPreview, false, context, privateScreen)
         else {
             ++generation
             paused = false
+            alarmEpisode.recover()
             monitoring = false
             getSystemService(NotificationManager::class.java).cancel(101)
             updateStatus(message)
@@ -440,6 +457,8 @@ class CaptureService : Service() {
                     retry(ticket, "未找到预期文字：" + expected, copy)
                 } else {
                     failures = 0; paused = false
+                    alarmEpisode.recover()
+                    getSystemService(NotificationManager::class.java).cancel(101)
                     updateStatus("OCR 监控正常：找到预期文字；不会自动点击其他应用")
                     handler.postDelayed({ if (monitoring && ticket == generation) analyze(ticket, true) }, 2500)
                 }
@@ -460,46 +479,70 @@ class CaptureService : Service() {
 
     fun pause() {
         ++generation; monitoring = false; paused = true
+        projectSamplingMs = 1000L
         TouchAccessibilityService.executionEnabled = false
         updateStatus("已暂停；无后续手势")
     }
     fun resume() {
         if (!ready || !screenUsable()) { updateStatus("屏幕或截图服务不可用，请重新授权"); return }
         ++generation; monitoring = false; failures = 0; paused = false; severe = false
+        alarmEpisode.recover()
+        projectSamplingMs = 1000L
         getSystemService(NotificationManager::class.java).cancel(101)
         updateStatus("人工确认完成。请重新启动需要的截图或 OCR 监控")
     }
     fun demoAlarm() = alarm("测试异常：已立即暂停，等待人工确认", true, frame)
-    private fun alarm(reason: String, isSevere: Boolean, bitmap: Bitmap?, keepMonitor: Boolean = false) {
+    private fun alarm(reason: String, isSevere: Boolean, bitmap: Bitmap?, keepMonitor: Boolean = false,
+                      diagnosis: FailureContext? = null, privateScreen: Boolean = false) {
         paused = true
         TouchAccessibilityService.executionEnabled = false
-        if (!keepMonitor || isSevere) { ++generation; monitoring = false }
+        val redact = privateScreen || projectRunner?.let { it.running && it.secondaryStage() } == true
+        if (!keepMonitor || isSevere) { ++generation; monitoring = false; projectSamplingMs = 1000L }
         if (isSevere) severe = true
-        if (bitmap != null && !bitmap.isRecycled) {
+        val audible = alarmEpisode.register()
+        val context = diagnosis ?: FailureContext(
+            "截图采集、识别或系统权限", "当前操作所需的有效屏幕和权限",
+            if (redact) "系统报告失败（隐私页面）" else if (lastOcr.isBlank()) "无可用文字" else "已记录最近一次 OCR",
+            if (redact) "隐私页面内容不记录" else lastOcr.take(2500),
+            if (isSevere) "已暂停，等待人工确认" else "正在复核"
+        )
+        val time = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+        val report = DiagnosticReport.format(time, isSevere, reason, context)
+        lastDiagnostic = report
+        try { File(filesDir, "last_anomaly.txt").writeText(report) } catch (_: Exception) {}
+        try {
+            val image = File(filesDir, "last_anomaly.png")
+            if (!redact && bitmap != null && !bitmap.isRecycled) {
+                image.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            } else image.delete()
+        } catch (_: Exception) {}
+        updateStatus("报警：" + context.stage + "；" + reason)
+        if (audible) {
             try {
-                File(filesDir, "last_anomaly.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                File(filesDir, "last_anomaly.txt").writeText(reason + "\n" + lastOcr)
+                val tone = ToneGenerator(AudioManager.STREAM_ALARM, 80)
+                tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
+                handler.postDelayed({ tone.release() }, 900)
+            } catch (_: Exception) {}
+            try {
+                @Suppress("DEPRECATION")
+                val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
+                vibrator.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
             } catch (_: Exception) {}
         }
-        updateStatus("报警：" + reason)
         try {
-            val tone = ToneGenerator(AudioManager.STREAM_ALARM, 80)
-            tone.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, 700)
-            handler.postDelayed({ tone.release() }, 900)
-        } catch (_: Exception) {}
-        try {
-            @Suppress("DEPRECATION")
-            val vibrator = getSystemService(VIBRATOR_SERVICE) as Vibrator
-            vibrator.vibrate(VibrationEffect.createOneShot(650, VibrationEffect.DEFAULT_AMPLITUDE))
-        } catch (_: Exception) {}
-        try {
+            val detail = "步骤：" + context.stage + "\n原因：" + reason + "\n预期：" + context.expected + "\n实际：" + context.observed
             getSystemService(NotificationManager::class.java).notify(101,
-                Notification.Builder(this, "alerts").setSmallIcon(android.R.drawable.ic_dialog_alert)
-                    .setContentTitle(if (isSevere) "严重异常，需要人工确认" else "识别异常，已暂停")
-                    .setContentText(reason).setStyle(Notification.BigTextStyle().bigText(reason))
-                    .setContentIntent(openIntent()).setAutoCancel(true).build())
+                Notification.Builder(this, "alerts_diagnostics_v1").setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle(if (isSevere) "识别失败，等待人工确认" else "识别异常，正在复核")
+                    .setContentText(reason).setStyle(Notification.BigTextStyle().bigText(detail))
+                    .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+                    .setContentIntent(diagnosticIntent()).setAutoCancel(true).build())
         } catch (_: Exception) {}
     }
+    private fun diagnosticIntent() = PendingIntent.getActivity(this, 4,
+        Intent(this, MainActivity::class.java).setAction(ACTION_VIEW_DIAGNOSTIC)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun openIntent() = PendingIntent.getActivity(this, 1, Intent(this, MainActivity::class.java),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun runningNotification(): Notification = Notification.Builder(this, "capture")
@@ -519,6 +562,7 @@ class CaptureService : Service() {
         desktopRunner?.dispose(); desktopRunner = null
         crossRunner?.dispose(); crossRunner = null
         destroyed = true; ++generation; monitoring = false; paused = true
+        projectSamplingMs = 1000L
         TouchAccessibilityService.executionEnabled = false
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         display?.release(); display = null
